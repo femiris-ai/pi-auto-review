@@ -21,6 +21,7 @@ import {
   PERMISSIONS_UI_PROMPT_CHANNEL,
 } from '@gotgenes/pi-permission-system'
 import { askUser } from './ask.ts'
+import { registerCommand } from './command.ts'
 import { extensionId, loadConfig } from './config.ts'
 import { denialGuidance } from './policy.ts'
 import { createReviewer } from './reviewer.ts'
@@ -38,6 +39,8 @@ interface Session {
   config: ReviewConfig
   review: Reviewer
   controller: AbortController
+  /** Asks skip the reviewer and go to the user */
+  paused: boolean
   dispose?: (() => void) | undefined
 }
 
@@ -101,6 +104,11 @@ export default function autoReview(pi: ExtensionAPI): void {
   let shownRequestId: string | undefined
 
   function renderStatus(): void {
+    if (session?.paused) {
+      session.ctx.ui.setStatus(extensionId, `${authorizerName} paused`)
+
+      return
+    }
     const counts = (Object.keys(tallyLabels) as Outcome[]).flatMap(outcome =>
       tally[outcome] > 0 ? [`${tally[outcome]} ${tallyLabels[outcome]}`] : [],
     )
@@ -138,13 +146,20 @@ export default function autoReview(pi: ExtensionAPI): void {
     details: PromptPermissionDetails,
     log: AuthorizerLog,
   ): Promise<AuthorizerVerdict> {
+    if (current.paused) {
+      log.review('auto_review.paused', { requestId: details.requestId })
+
+      return { kind: 'defer' }
+    }
     const startedAt = Date.now()
-    const result = await current.review(details)
+    // The command may change these while the review runs
+    const { config, review } = current
+    const result = await review(details)
     const record = (outcome: Outcome): void => {
       log.review('auto_review.decision', {
         requestId: details.requestId,
-        provider: current.config.provider,
-        model: current.config.model,
+        provider: config.provider,
+        model: config.model,
         outcome,
         durationMs: Date.now() - startedAt,
         ...result.fields,
@@ -212,6 +227,16 @@ export default function autoReview(pi: ExtensionAPI): void {
     return { kind: 'defer' }
   }
 
+  function makeReviewer(ctx: ExtensionContext, config: ReviewConfig, controller: AbortController): Reviewer {
+    return createReviewer({
+      config,
+      context: ctx,
+      contextFiles: () => contextFiles,
+      decisions,
+      sessionSignal: controller.signal,
+    })
+  }
+
   function endSession(): void {
     showNotice(undefined)
     session?.dispose?.()
@@ -234,14 +259,24 @@ export default function autoReview(pi: ExtensionAPI): void {
       return
     }
     const controller = new AbortController()
-    const review = createReviewer({
-      config,
-      context: ctx,
-      contextFiles: () => contextFiles,
-      decisions,
-      sessionSignal: controller.signal,
-    })
-    session = { ctx, config, review, controller }
+    session = { ctx, config, review: makeReviewer(ctx, config, controller), controller, paused: false }
+  })
+
+  registerCommand(pi, {
+    config: () => session?.config,
+    reload: () => {
+      if (session !== undefined) {
+        session.config = loadConfig()
+        session.review = makeReviewer(session.ctx, session.config, session.controller)
+      }
+    },
+    paused: () => session?.paused ?? false,
+    setPaused: paused => {
+      if (session !== undefined) {
+        session.paused = paused
+        renderStatus()
+      }
+    },
   })
 
   // Fires after every `session_start` and before any ask, and may repeat

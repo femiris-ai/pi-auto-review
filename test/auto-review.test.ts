@@ -3,7 +3,7 @@ import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { Component } from '@earendil-works/pi-tui'
 import type { AuthorizerVerdict, PermissionsService, PromptPermissionDetails } from '@gotgenes/pi-permission-system'
 import { afterEach, beforeEach, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { visibleWidth } from '@earendil-works/pi-tui'
@@ -78,6 +78,10 @@ function start(replies: string[], { hasUI = true, note = undefined as string | u
   const sessionId = root
   const branch: SessionEntry[] = [entry('user', { role: 'user', content: 'rebuild it' }), bashCall('a', 'rm -rf build')]
   const prompts: string[] = []
+  const models: string[] = []
+  const picks: (string | undefined)[] = []
+  const menus: string[][] = []
+  let command: ((args: string, ctx: unknown) => Promise<void>) | undefined
   const notifications: string[] = []
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
   const channels = new Map<string, (data: unknown) => void>()
@@ -86,6 +90,9 @@ function start(replies: string[], { hasUI = true, note = undefined as string | u
   let authorize: Parameters<PermissionsService['registerAuthorizer']>[1] | undefined
 
   autoReview({
+    registerCommand: (_name: string, options: { handler: typeof command }) => {
+      command = options.handler
+    },
     on: (name: string, handler: () => void) => handlers.set(name, handler),
     events: { on: (name: string, handler: () => void) => channels.set(name, handler), emit: () => {} },
   } as never)
@@ -98,12 +105,18 @@ function start(replies: string[], { hasUI = true, note = undefined as string | u
       }
     },
   } as never)
-  handlers.get('session_start')!({}, {
+  const ctx = {
     hasUI,
     mode: 'tui',
     signal: undefined,
     ui: {
       input: async () => note,
+      select: async (_title: string, options: string[]) => {
+        menus.push(options)
+        const wanted = picks.shift()
+
+        return wanted === undefined ? undefined : options.find(option => option.startsWith(wanted))
+      },
       custom: (factory: (...args: unknown[]) => Component) =>
         new Promise(resolve => {
           const matches = (data: string, key: string) => keys[key] === data
@@ -120,20 +133,34 @@ function start(replies: string[], { hasUI = true, note = undefined as string | u
     },
     sessionManager: { getSessionId: () => sessionId, getBranch: () => branch },
     modelRegistry: {
-      find: () => ({ contextWindow: 200_000, reasoning: true }),
-      streamSimple: (_model: unknown, context: Context) => {
+      find: (provider: string, id: string) => ({ provider, id, contextWindow: 200_000, reasoning: true }),
+      getAvailable: () => [
+        { provider: 'openai-codex', id: 'gpt' },
+        { provider: 'other', id: 'small' },
+      ],
+      streamSimple: (model: { provider: string; id: string }, context: Context) => {
+        models.push(`${model.provider}/${model.id}`)
         prompts.push(context.messages.map(message => JSON.stringify(message.content)).join('\n'))
 
         return { result: async () => reply(replies.shift()!) }
       },
     },
-  })
+  }
+  handlers.get('session_start')!({}, ctx)
   channels.get(PERMISSIONS_READY_CHANNEL)!({ sessionId, adjudicatesLocally: true })
 
   return {
     branch,
     prompts,
+    models,
+    menus,
     notifications,
+    /** Runs /auto-review, picking the option that starts with each text, then Esc */
+    command: (...choices: (string | undefined)[]) => {
+      picks.push(...choices)
+
+      return command!('', ctx)
+    },
     widget: () => widget,
     /** The dialog on screen, once the review behind it is through */
     screen: async (width = 80) => {
@@ -293,4 +320,39 @@ test('a config that is not JSON leaves every ask to the user', () => {
 
   expect(session.registered()).toBe(false)
   expect(session.notifications).toHaveLength(1)
+})
+
+test('/auto-review switches the reviewer at once and keeps the rest of the file', async () => {
+  mkdirSync(dirname(configPath()), { recursive: true })
+  writeFileSync(configPath(), '{"maxRetries":5}')
+  const session = start([allow])
+  await session.command('Reviewer', 'other', 'small', 'Unanswered', '5 minutes')
+  await session.ask('a')
+
+  expect(session.models).toEqual(['other/small'])
+  expect(JSON.parse(readFileSync(configPath(), 'utf8'))).toEqual({
+    maxRetries: 5,
+    provider: 'other',
+    model: 'small',
+    askTimeoutMs: 300_000,
+  })
+  expect(session.menus.at(-1)).toContain('Unanswered questions: no after 5 minutes')
+})
+
+test('/auto-review offers the Codex reviewer Pi hides, and backing out changes nothing', async () => {
+  const session = start([])
+  await session.command('Reviewer', 'openai-codex', undefined)
+
+  expect(session.menus[2]).toEqual(['codex-auto-review ✓', 'gpt'])
+  expect(() => readFileSync(configPath())).toThrow()
+})
+
+test('paused, every ask goes to the user unreviewed until reviews resume', async () => {
+  const session = start([allow])
+  await session.command('Pause')
+
+  expect(await session.ask('a')).toEqual({ kind: 'defer' })
+  expect(session.prompts).toHaveLength(0)
+  await session.command('Resume')
+  expect(await session.ask('a')).toEqual({ kind: 'allow' })
 })

@@ -1,6 +1,6 @@
 import type { ThinkingLevel } from '@earendil-works/pi-ai'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { getAgentDir } from '@earendil-works/pi-coding-agent'
 
 export const extensionId = 'pi-auto-review'
@@ -21,7 +21,7 @@ export interface ReviewConfig {
   timeoutMs: number
   maxRetries: number
   /** How long a question waits for an answer before it counts as a no; without it, for good */
-  askTimeoutMs?: number
+  askTimeoutMs?: number | undefined
   autoMode: Record<RuleListName, string[]>
 }
 
@@ -43,18 +43,30 @@ export function configPath(): string {
   return join(getAgentDir(), 'extensions', extensionId, 'config.json')
 }
 
-/** Throws on a file that is not valid JSON; a missing file means the defaults */
-export function loadConfig(path: string = configPath()): ReviewConfig {
+/** Throws on a file that is not valid JSON; a missing file sets nothing */
+function readConfigFile(): Partial<ReviewConfig> {
   let source: string
   try {
-    source = readFileSync(path, 'utf8')
+    source = readFileSync(configPath(), 'utf8')
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return defaultConfig
+      return {}
     }
     throw error
   }
-  const file = JSON.parse(source) as Partial<ReviewConfig>
+
+  return JSON.parse(source) as Partial<ReviewConfig>
+}
+
+export function loadConfig(): ReviewConfig {
+  const file = readConfigFile()
 
   return { ...defaultConfig, ...file, autoMode: { ...defaultConfig.autoMode, ...file.autoMode } }
+}
+
+/** Keeps whatever else the file sets; a field changed to undefined leaves it */
+export function saveConfig(change: Partial<ReviewConfig>): void {
+  const file = { ...readConfigFile(), ...change }
+  mkdirSync(dirname(configPath()), { recursive: true })
+  writeFileSync(configPath(), `${JSON.stringify(file, null, 2)}\n`)
 }

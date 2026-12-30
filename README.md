@@ -26,7 +26,9 @@ pi-permission-system's config has to name it:
 
 ## Configuration
 
-Optional, in `extensions/pi-auto-review/config.json` under Pi's agent directory. `/reload` applies a change.
+`/auto-review` changes the reviewer model, its reasoning and how long questions wait, and applies it at once. It can also pause reviews for the session: every ask then goes to you, unreviewed.
+
+The settings live in `extensions/pi-auto-review/config.json` under Pi's agent directory. After editing it by hand, run `/reload`.
 
 | Field        | Default             | Description                                      |
 | ------------ | ------------------- | ------------------------------------------------ |
