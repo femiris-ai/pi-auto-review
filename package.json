@@ -1,0 +1,41 @@
+{
+  "name": "pi-auto-review",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Automatic permission reviews for pi-permission-system that hand every block straight to you",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "permissions",
+    "auto-review"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/femiriss/pi-auto-review.git"
+  },
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@gotgenes/pi-permission-system": "^58.1.1"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "^1.10.0",
+    "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@types/bun": "latest",
+    "typescript": "latest"
+  }
+}

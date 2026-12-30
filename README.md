@@ -1,0 +1,67 @@
+# pi-auto-review
+
+Automatic permission reviews for [`@gotgenes/pi-permission-system`](https://github.com/gotgenes/pi-packages/tree/main/packages/pi-permission-system). A reviewer model judges every ask first. What it clears runs; what it blocks goes straight to you.
+
+- **A block asks you at once**, in a dialog that shows the whole action, why it was stopped (in the language you write in) and what the agent said about it. There is no denial count to reach first.
+- **You can say no with a message**, which the agent gets right away.
+- **The reviewer learns your answer.** An approval counts as consent to that same action on the same target, and a denial as a rejection.
+- **A failed review** (timeout, provider error) also asks, and says why.
+- **More choices…** opens pi-permission-system's own prompt, to allow something for the session or save a rule. Path rules and its own policy files always use that prompt, since it lets no reviewer approve them; the explanation then shows above it.
+- **Without a UI** (`pi -p`), a block is denied and the agent gets the reason.
+
+## Install
+
+It registers under the name `auto-review`, the same as `@mzwing/pi-permission-auto-review`, so remove that one first:
+
+```bash
+pi remove npm:@mzwing/pi-permission-auto-review
+pi install git:github.com/femiriss/pi-auto-review
+```
+
+pi-permission-system's config has to name it:
+
+```json
+{ "authorizerChain": ["auto-review"] }
+```
+
+## Configuration
+
+Optional, in `extensions/pi-auto-review/config.json` under Pi's agent directory. `/reload` applies a change.
+
+| Field        | Default             | Description                                      |
+| ------------ | ------------------- | ------------------------------------------------ |
+| `provider`   | `openai-codex`      | Pi provider id of the reviewer                   |
+| `model`      | `codex-auto-review` | Reviewer model id                                |
+| `reasoning`  | `medium`            | Reasoning level of the second pass               |
+| `timeoutMs`  | `90000`             | Total budget of one review, retries included     |
+| `maxRetries` | `2`                 | Retries after a transient error or a bad reply   |
+| `askTimeoutMs` | none              | How long a question waits before it counts as a no |
+| `autoMode`   | built-in rules      | `environment`, `allow`, `soft_deny`, `hard_deny` |
+
+Each `autoMode` list replaces the built-in rules unless it contains `"$defaults"`:
+
+```json
+{
+  "autoMode": {
+    "allow": ["$defaults", "Build Output: deleting `build`, `dist` and `target` inside the project"]
+  }
+}
+```
+
+The provider receives the session transcript (without tool output), the pending action and the trusted context files (AGENTS.md).
+
+## Unattended runs
+
+A blocked action waits for you. To have it denied when nobody answers, set `askTimeoutMs` here, and `promptTimeoutMs` in pi-permission-system's config for its own prompt.
+
+## Development
+
+```bash
+npm install --ignore-scripts
+npm run typecheck
+npm test
+```
+
+## Credits
+
+The review policy, transcript and conversation code are adapted from [`@mzwing/pi-permission-auto-review`](https://github.com/mzwing/pi-packages/tree/master/packages/pi-permission-auto-review) (MIT, see [LICENSE](LICENSE)).

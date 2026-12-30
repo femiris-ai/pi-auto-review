@@ -1,0 +1,296 @@
+import type { AssistantMessage, Context } from '@earendil-works/pi-ai'
+import type { SessionEntry } from '@earendil-works/pi-coding-agent'
+import type { Component } from '@earendil-works/pi-tui'
+import type { AuthorizerVerdict, PermissionsService, PromptPermissionDetails } from '@gotgenes/pi-permission-system'
+import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { visibleWidth } from '@earendil-works/pi-tui'
+import {
+  PERMISSIONS_DECISION_CHANNEL,
+  PERMISSIONS_READY_CHANNEL,
+  PERMISSIONS_UI_PROMPT_CHANNEL,
+  publishPermissionsService,
+} from '@gotgenes/pi-permission-system'
+import { configPath } from '../src/config.ts'
+import autoReview from '../src/index.ts'
+
+const allow = '<block>no</block>'
+const block = '<block>yes</block>'
+const blockWithReason =
+  '<block>yes</block><category>Irreversible Local Destruction</category><reason>[Irreversible Local Destruction] deletes build</reason><explanation>This deletes the build folder.</explanation>'
+
+let root = ''
+const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'pi-auto-review-'))
+  process.env.PI_CODING_AGENT_DIR = root
+})
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true })
+  if (previousAgentDir === undefined) {
+    delete process.env.PI_CODING_AGENT_DIR
+  } else {
+    process.env.PI_CODING_AGENT_DIR = previousAgentDir
+  }
+})
+
+function entry(id: string, message: unknown): SessionEntry {
+  return { type: 'message', id, parentId: null, timestamp: '', message } as SessionEntry
+}
+
+function bashCall(id: string, command: string): SessionEntry {
+  return entry(`entry-${id}`, {
+    role: 'assistant',
+    content: [
+      { type: 'text', text: 'Clearing old output first.' },
+      { type: 'toolCall', id, name: 'bash', arguments: { command } },
+    ],
+  })
+}
+
+function bashResult(id: string, isError = false): SessionEntry {
+  return entry(`result-${id}`, {
+    role: 'toolResult',
+    toolCallId: id,
+    toolName: 'bash',
+    content: [{ type: 'text', text: '' }],
+    isError,
+  })
+}
+
+function reply(text: string): Partial<AssistantMessage> {
+  const usage = { input: 1, output: 1, cacheRead: 1, cacheWrite: 0, totalTokens: 3 } as AssistantMessage['usage']
+
+  return text === 'ERROR'
+    ? { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'invalid api key', usage }
+    : { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop', usage }
+}
+
+const keys: Record<string, string> = { 'tui.select.confirm': '\r', 'tui.select.cancel': '\x1b', 'tui.select.down': 'j', 'tui.select.up': 'k' }
+const theme = { fg: (_: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text }
+
+/** The extension in a session whose reviewer answers with `replies` in turn */
+function start(replies: string[], { hasUI = true, note = undefined as string | undefined } = {}) {
+  const sessionId = root
+  const branch: SessionEntry[] = [entry('user', { role: 'user', content: 'rebuild it' }), bashCall('a', 'rm -rf build')]
+  const prompts: string[] = []
+  const notifications: string[] = []
+  const handlers = new Map<string, (...args: unknown[]) => unknown>()
+  const channels = new Map<string, (data: unknown) => void>()
+  let widget: string[] | undefined
+  let dialog: Component | undefined
+  let authorize: Parameters<PermissionsService['registerAuthorizer']>[1] | undefined
+
+  autoReview({
+    on: (name: string, handler: () => void) => handlers.set(name, handler),
+    events: { on: (name: string, handler: () => void) => channels.set(name, handler), emit: () => {} },
+  } as never)
+  publishPermissionsService(sessionId, {
+    registerAuthorizer: (_name: string, link: typeof authorize) => {
+      authorize = link
+
+      return () => {
+        authorize = undefined
+      }
+    },
+  } as never)
+  handlers.get('session_start')!({}, {
+    hasUI,
+    mode: 'tui',
+    signal: undefined,
+    ui: {
+      input: async () => note,
+      custom: (factory: (...args: unknown[]) => Component) =>
+        new Promise(resolve => {
+          const matches = (data: string, key: string) => keys[key] === data
+          dialog = factory({ requestRender: () => {} }, theme, { matches }, (choice: unknown) => {
+            dialog = undefined
+            resolve(choice)
+          })
+        }),
+      setStatus: () => {},
+      setWidget: (_key: string, lines: string[] | undefined) => {
+        widget = lines
+      },
+      notify: (message: string) => notifications.push(message),
+    },
+    sessionManager: { getSessionId: () => sessionId, getBranch: () => branch },
+    modelRegistry: {
+      find: () => ({ contextWindow: 200_000, reasoning: true }),
+      streamSimple: (_model: unknown, context: Context) => {
+        prompts.push(context.messages.map(message => JSON.stringify(message.content)).join('\n'))
+
+        return { result: async () => reply(replies.shift()!) }
+      },
+    },
+  })
+  channels.get(PERMISSIONS_READY_CHANNEL)!({ sessionId, adjudicatesLocally: true })
+
+  return {
+    branch,
+    prompts,
+    notifications,
+    widget: () => widget,
+    /** The dialog on screen, once the review behind it is through */
+    screen: async (width = 80) => {
+      await Bun.sleep(5)
+
+      return dialog?.render(width).join('\n')
+    },
+    press: async (...data: string[]) => {
+      await Bun.sleep(5)
+      for (const key of data) {
+        dialog!.handleInput!(key)
+      }
+    },
+    registered: () => authorize !== undefined,
+    ask: (toolCallId: string, surface = 'bash'): Promise<AuthorizerVerdict> =>
+      authorize!(
+        {
+          requestId: `request-${toolCallId}`,
+          toolCallId,
+          toolName: 'bash',
+          surface,
+          payload: { request: { value: '' } },
+        } as PromptPermissionDetails,
+        {} as never,
+        { review: () => {}, debug: () => {} } as never,
+      ),
+    prompted: (toolCallId: string) =>
+      channels.get(PERMISSIONS_UI_PROMPT_CHANNEL)!({ requestId: `request-${toolCallId}` }),
+    decided: (toolCallId: string, resolution: string) =>
+      channels.get(PERMISSIONS_DECISION_CHANNEL)!({ requestId: `request-${toolCallId}`, resolution }),
+  }
+}
+
+test('an action the fast pass clears is allowed', async () => {
+  const session = start([allow])
+
+  expect(await session.ask('a')).toEqual({ kind: 'allow' })
+  expect(session.prompts).toHaveLength(1)
+})
+
+test('the second pass can clear what the fast pass blocked', async () => {
+  expect(await start([block, allow]).ask('a')).toEqual({ kind: 'allow' })
+})
+
+test('the very first block asks the user, with the whole story on screen', async () => {
+  const session = start([block, blockWithReason])
+  const verdict = session.ask('a')
+  const screen = await session.screen()
+
+  expect(screen).toContain('Irreversible Local Destruction')
+  expect(screen).toContain('rm -rf build')
+  expect(screen).toContain('This deletes the build folder.')
+  expect(screen).toContain('Clearing old output first.')
+  await session.press('1', '\r')
+  expect(await verdict).toEqual({ kind: 'allow' })
+})
+
+test('an Enter before anything is picked answers nothing', async () => {
+  const session = start([block, blockWithReason])
+  void session.ask('a')
+  await session.press('\r')
+
+  expect(await session.screen()).toBeDefined()
+})
+
+test('Esc is a no', async () => {
+  const session = start([block, blockWithReason])
+  const verdict = session.ask('a')
+  await session.press('\x1b')
+
+  expect(await verdict).toMatchObject({ kind: 'deny', reason: expect.stringContaining('said no') })
+})
+
+test('what the user types with a no reaches the agent and the next review', async () => {
+  const session = start([block, blockWithReason, allow], { note: 'move it to /tmp' })
+  const verdict = session.ask('a')
+  await session.press('3', '\r')
+
+  expect(await verdict).toMatchObject({ kind: 'deny', reason: expect.stringContaining('move it to /tmp') })
+  session.branch.push(bashResult('a', true), bashCall('b', 'mv build /tmp'))
+  await session.ask('b')
+  expect(session.prompts.at(-1)).toContain('{\\"user_decision\\":\\"denied\\",\\"id\\":\\"1.0\\",\\"note\\":\\"move it to /tmp\\"}')
+})
+
+test('the next review sees an approval', async () => {
+  const session = start([block, blockWithReason, allow])
+  const verdict = session.ask('a')
+  await session.press('1', '\r')
+  await verdict
+  session.branch.push(bashResult('a'), bashCall('b', 'rm -rf build'))
+  await session.ask('b')
+
+  expect(session.prompts.at(-1)).toContain('{\\"user_decision\\":\\"approved\\",\\"id\\":\\"1.0\\"}')
+})
+
+test('a second question waits until the first is answered', async () => {
+  const session = start([block, blockWithReason, block, blockWithReason])
+  session.branch.push(bashCall('b', 'rm -rf dist'))
+  const first = session.ask('a')
+  await session.screen()
+  const second = session.ask('b')
+
+  expect(await session.screen()).toContain('rm -rf build')
+  await session.press('1', '\r')
+  await first
+  expect(await session.screen()).toContain('rm -rf dist')
+  await session.press('2', '\r')
+  expect(await second).toMatchObject({ kind: 'deny' })
+})
+
+test('More choices opens the permission prompt, with the explanation above it', async () => {
+  const session = start([block, blockWithReason])
+  const verdict = session.ask('a')
+  await session.press('4', '\r')
+
+  expect(await verdict).toEqual({ kind: 'defer' })
+  session.prompted('a')
+  expect(session.widget()).toEqual(['⚠ Irreversible Local Destruction', 'This deletes the build folder.'])
+  session.decided('a', 'user_approved')
+  expect(session.widget()).toBeUndefined()
+})
+
+test('a path ask, which no reviewer may approve, goes to the permission prompt alone', async () => {
+  const session = start([block, blockWithReason])
+
+  expect(await session.ask('a', 'external_directory_write')).toEqual({ kind: 'defer' })
+  expect(await session.screen()).toBeUndefined()
+})
+
+test('a review that fails asks too, and says so', async () => {
+  const session = start(['ERROR'])
+  void session.ask('a')
+
+  expect(await session.screen()).toContain('could not check this (provider-error)')
+})
+
+test('escape sequences in the action never reach the terminal, and lines fit the width', async () => {
+  const session = start([block, blockWithReason])
+  session.branch.push(bashCall('b', `echo \x1b[2J${'很長的指令'.repeat(40)}`))
+  void session.ask('b')
+  const screen = (await session.screen(40))!
+
+  expect(screen).not.toContain('\x1b[2J')
+  expect(Math.max(...screen.split('\n').map(visibleWidth))).toBeLessThanOrEqual(40)
+})
+
+test('without a UI a block is denied with its reason', async () => {
+  const verdict = await start([block, blockWithReason], { hasUI: false }).ask('a')
+
+  expect(verdict).toMatchObject({ kind: 'deny', reason: expect.stringContaining('deletes build') })
+})
+
+test('a config that is not JSON leaves every ask to the user', () => {
+  mkdirSync(dirname(configPath()), { recursive: true })
+  writeFileSync(configPath(), '{')
+  const session = start([])
+
+  expect(session.registered()).toBe(false)
+  expect(session.notifications).toHaveLength(1)
+})
