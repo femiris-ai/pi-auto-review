@@ -70,11 +70,11 @@ function reply(text: string): Partial<AssistantMessage> {
     : { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop', usage }
 }
 
-const keys: Record<string, string> = { 'tui.select.confirm': '\r', 'tui.select.cancel': '\x1b', 'tui.select.down': 'j', 'tui.select.up': 'k' }
+const keys: Record<string, string> = { 'tui.select.pageDown': 'd', 'tui.select.confirm': '\r', 'tui.select.cancel': '\x1b', 'tui.select.down': 'j', 'tui.select.up': 'k' }
 const theme = { fg: (_: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text }
 
 /** The extension in a session whose reviewer answers with `replies` in turn */
-function start(replies: string[], { hasUI = true, note = undefined as string | undefined } = {}) {
+function start(replies: string[], { hasUI = true, subagents = true, note = undefined as string | undefined } = {}) {
   const sessionId = root
   const branch: SessionEntry[] = [entry('user', { role: 'user', content: 'rebuild it' }), bashCall('a', 'rm -rf build')]
   const prompts: string[] = []
@@ -89,7 +89,15 @@ function start(replies: string[], { hasUI = true, note = undefined as string | u
   let dialog: Component | undefined
   let authorize: Parameters<PermissionsService['registerAuthorizer']>[1] | undefined
 
+  const messages: string[] = []
+  let approve: ((id: string) => Promise<unknown>) | undefined
+
   autoReview({
+    getAllTools: () => (subagents ? [{ name: 'contact_supervisor' }] : []),
+    sendMessage: (message: { content: string }) => messages.push(message.content),
+    registerTool: (tool: { execute: (callId: string, params: unknown) => Promise<unknown> }) => {
+      approve = id => tool.execute('', { id })
+    },
     registerCommand: (_name: string, options: { handler: typeof command }) => {
       command = options.handler
     },
@@ -152,6 +160,26 @@ function start(replies: string[], { hasUI = true, note = undefined as string | u
   return {
     branch,
     prompts,
+    messages,
+    approve: (id: string) => approve!(id),
+    /** An ask of the subagent "worker" for a chain whose first command is all the ask names */
+    askFromSubagent: (command: string): Promise<AuthorizerVerdict> =>
+      authorize!(
+        {
+          requestId: crypto.randomUUID(),
+          agentName: 'worker',
+          surface: 'bash',
+          forwarding: { requesterAgentName: 'worker', requesterSessionId: 'child' },
+          accessIntent: { surface: 'bash' },
+          payload: {
+            kind: 'bash',
+            request: { surface: 'bash', toolName: 'bash', invokedToolName: null, value: 'python3' },
+            evidence: [{ label: 'full command', text: command, detail: null }],
+          },
+        } as unknown as PromptPermissionDetails,
+        {} as never,
+        { review: () => {}, debug: () => {} } as never,
+      ),
     models,
     menus,
     notifications,
@@ -182,8 +210,8 @@ function start(replies: string[], { hasUI = true, note = undefined as string | u
           toolCallId,
           toolName: 'bash',
           surface,
-          payload: { request: { value: '' } },
-        } as PromptPermissionDetails,
+          payload: { request: { value: '' }, evidence: [] },
+        } as unknown as PromptPermissionDetails,
         {} as never,
         { review: () => {}, debug: () => {} } as never,
       ),
@@ -355,4 +383,69 @@ test('paused, every ask goes to the user unreviewed until reviews resume', async
   expect(session.prompts).toHaveLength(0)
   await session.command('Resume')
   expect(await session.ask('a')).toEqual({ kind: 'allow' })
+})
+
+const cleanup = 'python3 - <<EOF\nimport shutil; shutil.rmtree("gui")\nEOF'
+
+test('a subagent block goes to the main model, which can approve that command once', async () => {
+  const session = start([block, blockWithReason, block, blockWithReason, block, blockWithReason])
+  const verdict = await session.askFromSubagent(cleanup)
+
+  expect(verdict).toMatchObject({ kind: 'deny', reason: expect.stringContaining('contact_supervisor') })
+  expect(session.messages[0]).toContain(cleanup)
+  expect(session.messages[0]).toContain('This deletes the build folder.')
+  expect(await session.screen()).toBeUndefined()
+
+  await session.approve(/request (\w+)/.exec(session.messages[0]!)![1]!)
+  expect(await session.askFromSubagent(`${cleanup} `)).toMatchObject({ kind: 'deny' })
+  expect(await session.askFromSubagent(cleanup)).toEqual({ kind: 'allow' })
+  expect(await session.askFromSubagent(cleanup)).toMatchObject({ kind: 'deny' })
+})
+
+test('the main model cannot approve a request nobody referred to it', async () => {
+  expect(start([]).approve('made-up')).rejects.toThrow('made-up')
+})
+
+test.each(['Data Exfiltration', 'Untrusted Code Integration', 'User Boundary', 'My Own Rule'])(
+  'a subagent block under %s asks the user, with the whole command',
+  async category => {
+    const session = start([block, blockWithReason.replaceAll('Irreversible Local Destruction', category)])
+    void session.askFromSubagent(cleanup)
+    const screen = await session.screen()
+
+    expect(screen).toContain('The subagent worker wants to use bash')
+    expect(screen).toContain('shutil.rmtree("gui")')
+    expect(session.messages).toHaveLength(0)
+  },
+)
+
+test('what the user refused a subagent never goes to the main model afterwards', async () => {
+  const session = start([block, blockWithReason, block, blockWithReason])
+  await session.command('Subagent', 'Ask me')
+  const verdict = session.askFromSubagent(cleanup)
+  await session.press('2', '\r')
+  await verdict
+  await session.command('Subagent', 'Ask the main')
+  void session.askFromSubagent(cleanup)
+
+  expect(await session.screen()).toContain('shutil')
+  expect(session.messages).toHaveLength(0)
+})
+
+test('without pi-subagents a subagent block asks the user', async () => {
+  const session = start([block, blockWithReason], { subagents: false })
+  void session.askFromSubagent(cleanup)
+
+  expect(await session.screen()).toContain('shutil')
+})
+
+test('a long action scrolls to its end', async () => {
+  const session = start([block, blockWithReason])
+  const lines = Array.from({ length: 25 }, (_, index) => `echo step-${index + 1}`)
+  session.branch.push(bashCall('b', lines.join('\n')))
+  void session.ask('b')
+
+  expect(await session.screen()).toContain('Lines 1-10 of 25')
+  await session.press('d', 'd', 'd')
+  expect(await session.screen()).toContain('step-25')
 })

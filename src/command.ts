@@ -71,6 +71,10 @@ async function pickChange(ctx: ExtensionContext, target: CommandTarget): Promise
       { label: `Reviewer: ${config.provider}/${config.model}`, value: 'model' },
       { label: `Reasoning: ${config.reasoning}`, value: 'reasoning' },
       { label: `Unanswered questions: ${timeout === 'Wait for me' ? 'wait for me' : `no after ${timeout}`}`, value: 'timeout' },
+      {
+        label: `Subagent blocks: ${config.subagentBlocks === 'user' ? 'ask me' : 'ask the main model first'}`,
+        value: 'subagents',
+      },
       { label: target.paused() ? 'Resume reviews' : 'Pause reviews for this session (every ask comes to you)', value: 'pause' },
     ],
     undefined as string | undefined,
@@ -89,6 +93,19 @@ async function pickChange(ctx: ExtensionContext, target: CommandTarget): Promise
       const choice = await pick(ctx, 'If you do not answer a question, count it as a no after…', askTimeouts, config.askTimeoutMs)
 
       return choice === undefined ? {} : { askTimeoutMs: choice.value }
+    }
+    case 'subagents': {
+      const choice = await pick(
+        ctx,
+        'Who decides when a subagent is blocked? Serious rules always come to you.',
+        [
+          { label: 'Ask the main model first', value: 'main-model' as const },
+          { label: 'Ask me', value: 'user' as const },
+        ],
+        config.subagentBlocks,
+      )
+
+      return choice === undefined ? {} : { subagentBlocks: choice.value }
     }
     case 'pause':
       return 'paused'

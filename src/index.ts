@@ -24,13 +24,14 @@ import { askUser } from './ask.ts'
 import { registerCommand } from './command.ts'
 import { extensionId, loadConfig } from './config.ts'
 import { denialGuidance } from './policy.ts'
+import { approveToolName, createReferrals, forwardedAction } from './referral.ts'
 import { createReviewer } from './reviewer.ts'
 import { findToolCall } from './session.ts'
 import { serializeUnknown } from './text.ts'
 
 /** The name `authorizerChain` lists in pi-permission-system's config */
 const authorizerName = 'auto-review'
-const tallyLabels = { allow: 'allowed', ask: 'asked', deny: 'denied' } as const
+const tallyLabels = { allow: 'allowed', ask: 'asked', refer: 'referred', deny: 'denied' } as const
 
 type Outcome = keyof typeof tallyLabels
 
@@ -46,7 +47,7 @@ interface Session {
 
 /** An ask left to the permission system's own prompt, until the user answers it */
 interface HandedOver {
-  toolCallId: string | undefined
+  details: PromptPermissionDetails
   notice: string[]
 }
 
@@ -76,13 +77,13 @@ function buildQuestion(
   ctx: ExtensionContext,
 ): Question {
   const call = findToolCall(ctx.sessionManager.getBranch(), details.toolCallId)
-  const { value } = details.payload.request
+  const tool = details.toolName ?? details.payload.request.toolName ?? details.skillName ?? 'a tool'
   const who = details.forwarding ? `The subagent ${details.forwarding.requesterAgentName ?? ''}`.trim() : 'The agent'
 
   return {
     header: result.kind === 'block' ? result.category : 'Not reviewed',
-    title: `${who} wants to use ${details.toolName ?? details.skillName ?? 'a tool'}. Allow it?`,
-    action: call === undefined ? (details.command ?? value) : describeInput(call.input),
+    title: `${who} wants to use ${tool}. Allow it?`,
+    action: call === undefined ? forwardedAction(details) : describeInput(call.input),
     explanation:
       result.kind === 'block'
         ? result.explanation
@@ -95,8 +96,9 @@ export default function autoReview(pi: ExtensionAPI): void {
   const agentDir = resolve(getAgentDir())
   const handedOver = new Map<string, HandedOver>()
   const decisions = new Map<string, UserDecision>()
+  const referrals = createReferrals(pi)
   let contextFiles: readonly ContextFile[] = []
-  let tally: Record<Outcome, number> = { allow: 0, ask: 0, deny: 0 }
+  let tally: Record<Outcome, number> = { allow: 0, ask: 0, refer: 0, deny: 0 }
   let session: Session | undefined
   /** Settles once every question so far is answered: a new one must not cover the one being read */
   let asking: Promise<unknown> = Promise.resolve()
@@ -151,6 +153,15 @@ export default function autoReview(pi: ExtensionAPI): void {
 
       return { kind: 'defer' }
     }
+    // It only grants what a review already left to the main model
+    if (details.toolName === approveToolName && !details.forwarding) {
+      return { kind: 'allow' }
+    }
+    if (referrals.consume(details)) {
+      log.review('auto_review.main_model_approved', { requestId: details.requestId })
+
+      return { kind: 'allow' }
+    }
     const startedAt = Date.now()
     // The command may change these while the review runs
     const { config, review } = current
@@ -189,6 +200,13 @@ export default function autoReview(pi: ExtensionAPI): void {
 
       return { kind: 'deny', reason: `${result.reason} ${denialGuidance}` }
     }
+    const referral =
+      result.kind === 'block' && config.subagentBlocks === 'main-model' ? referrals.refer(details, result) : undefined
+    if (referral !== undefined) {
+      record('refer')
+
+      return { kind: 'deny', reason: referral }
+    }
     record('ask')
     if (!current.ctx.hasUI) {
       return { kind: 'defer' }
@@ -206,6 +224,7 @@ export default function autoReview(pi: ExtensionAPI): void {
         if (answer.kind === 'approved') {
           return { kind: 'allow' }
         }
+        referrals.refuse(details)
 
         return {
           kind: 'deny',
@@ -220,7 +239,7 @@ export default function autoReview(pi: ExtensionAPI): void {
       }
     }
     handedOver.set(details.requestId, {
-      toolCallId: details.toolCallId,
+      details,
       notice: [`⚠ ${question.header}`, question.explanation],
     })
 
@@ -244,11 +263,12 @@ export default function autoReview(pi: ExtensionAPI): void {
     session = undefined
     handedOver.clear()
     decisions.clear()
+    referrals.clear()
   }
 
   pi.on('session_start', (_event, ctx) => {
     endSession()
-    tally = { allow: 0, ask: 0, deny: 0 }
+    tally = { allow: 0, ask: 0, refer: 0, deny: 0 }
     let config: ReviewConfig
     try {
       config = loadConfig()
@@ -257,6 +277,10 @@ export default function autoReview(pi: ExtensionAPI): void {
       ctx.ui.notify(`${extensionId} is off, its config cannot be read: ${String(error)}`, 'error')
 
       return
+    }
+    // Subagents run without a UI, and have nobody of their own to approve for
+    if (ctx.hasUI) {
+      referrals.registerTool()
     }
     const controller = new AbortController()
     session = { ctx, config, review: makeReviewer(ctx, config, controller), controller, paused: false }
@@ -316,13 +340,13 @@ export default function autoReview(pi: ExtensionAPI): void {
     if (shownRequestId === requestId) {
       showNotice(undefined)
     }
-    if (handed.toolCallId === undefined) {
+    if (resolution === 'user_denied') {
+      referrals.refuse(handed.details)
+    } else if (resolution !== 'user_approved' && resolution !== 'user_approved_for_session') {
       return
     }
-    if (resolution === 'user_approved' || resolution === 'user_approved_for_session') {
-      decisions.set(handed.toolCallId, { answer: 'approved' })
-    } else if (resolution === 'user_denied') {
-      decisions.set(handed.toolCallId, { answer: 'denied' })
+    if (handed.details.toolCallId !== undefined) {
+      decisions.set(handed.details.toolCallId, { answer: resolution === 'user_denied' ? 'denied' : 'approved' })
     }
   })
 

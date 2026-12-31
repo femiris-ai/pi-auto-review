@@ -3,6 +3,7 @@
 Automatic permission reviews for [`@gotgenes/pi-permission-system`](https://github.com/gotgenes/pi-packages/tree/main/packages/pi-permission-system). A reviewer model judges every ask first. What it clears runs; what it blocks goes straight to you.
 
 - **A block asks you at once**, in a dialog that shows the whole action, why it was stopped (in the language you write in) and what the agent said about it. There is no denial count to reach first.
+- **A subagent's block goes to the main model first**, since it handed out the task. It gets the full command and the reason, the subagent asks it through `contact_supervisor` from [`pi-subagents`](https://www.npmjs.com/package/pi-subagents), and an approval covers exactly that command, once. This holds only for deletions, exposed local services and skipped safety checks; every other rule, and anything you ruled out, comes to you.
 - **You can say no with a message**, which the agent gets right away.
 - **The reviewer learns your answer.** An approval counts as consent to that same action on the same target, and a denial as a rejection.
 - **A failed review** (timeout, provider error) also asks, and says why.
@@ -26,7 +27,7 @@ pi-permission-system's config has to name it:
 
 ## Configuration
 
-`/auto-review` changes the reviewer model, its reasoning and how long questions wait, and applies it at once. It can also pause reviews for the session: every ask then goes to you, unreviewed.
+`/auto-review` changes the reviewer model, its reasoning, how long questions wait and who decides for subagents, and applies it at once. It can also pause reviews for the session: every ask then goes to you, unreviewed.
 
 The settings live in `extensions/pi-auto-review/config.json` under Pi's agent directory. After editing it by hand, run `/reload`.
 
@@ -38,6 +39,7 @@ The settings live in `extensions/pi-auto-review/config.json` under Pi's agent di
 | `timeoutMs`  | `90000`             | Total budget of one review, retries included     |
 | `maxRetries` | `2`                 | Retries after a transient error or a bad reply   |
 | `askTimeoutMs` | none              | How long a question waits before it counts as a no |
+| `subagentBlocks` | `main-model`    | Who decides a subagent's block: `main-model` or `user` |
 | `autoMode`   | built-in rules      | `environment`, `allow`, `soft_deny`, `hard_deny` |
 
 Each `autoMode` list replaces the built-in rules unless it contains `"$defaults"`:

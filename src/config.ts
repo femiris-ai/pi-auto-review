@@ -22,6 +22,8 @@ export interface ReviewConfig {
   maxRetries: number
   /** How long a question waits for an answer before it counts as a no; without it, for good */
   askTimeoutMs?: number | undefined
+  /** Who decides a subagent's block, where the rule allows the main model to */
+  subagentBlocks: 'main-model' | 'user'
   autoMode: Record<RuleListName, string[]>
 }
 
@@ -31,6 +33,7 @@ export const defaultConfig: ReviewConfig = {
   reasoning: 'medium',
   timeoutMs: 90_000,
   maxRetries: 2,
+  subagentBlocks: 'main-model',
   autoMode: {
     environment: [defaultsEntry],
     allow: [defaultsEntry],

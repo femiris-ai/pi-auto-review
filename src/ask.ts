@@ -9,7 +9,7 @@ export interface Question {
   /** The rule that matched, or that nothing was reviewed */
   header: string
   title: string
-  /** The complete action; the dialog says how much of it is cut */
+  /** The complete action, which the dialog scrolls when it is long */
   action: string
   explanation: string
   /** What the agent wrote alongside the call */
@@ -51,12 +51,14 @@ function plain(text: string): string {
 function clip(lines: string[], limit: number): string[] {
   return lines.length <= limit
     ? lines
-    : [...lines.slice(0, limit - 1), `… ${lines.length - limit + 1} more lines, see the tool call above`]
+    : [...lines.slice(0, limit - 1), `… ${lines.length - limit + 1} more lines`]
 }
 
 export class QuestionDialog implements Component {
   /** Nothing is picked at first, so an Enter meant for the editor cannot answer */
   private selected = -1
+  /** First visible line of the action */
+  private scroll = 0
 
   constructor(
     private readonly question: Question,
@@ -74,6 +76,10 @@ export class QuestionDialog implements Component {
       this.selected = this.selected <= 0 ? options.length - 1 : this.selected - 1
     } else if (this.keybindings.matches(data, 'tui.select.down')) {
       this.selected = (this.selected + 1) % options.length
+    } else if (this.keybindings.matches(data, 'tui.select.pageUp')) {
+      this.scroll = Math.max(0, this.scroll - maxActionLines)
+    } else if (this.keybindings.matches(data, 'tui.select.pageDown')) {
+      this.scroll += maxActionLines
     } else if (digit >= 1 && digit <= options.length) {
       this.selected = digit - 1
     } else if (this.keybindings.matches(data, 'tui.select.cancel')) {
@@ -99,12 +105,21 @@ export class QuestionDialog implements Component {
     const section = (heading: string, lines: string[]): string[] => ['', theme.fg('muted', heading), ...lines]
     const border = theme.fg('accent', '─'.repeat(width))
 
+    const action = wrap(question.action, 2)
+    this.scroll = Math.min(this.scroll, Math.max(0, action.length - maxActionLines))
+    const visible = action.slice(this.scroll, this.scroll + maxActionLines)
+
     const body = [
       ...wrapTextWithAnsi(` ${plain(question.header)} `, inner).map(line => theme.bg('selectedBg', line)),
       '',
       ...wrap(question.title).map(line => theme.bold(line)),
       '',
-      ...clip(wrap(question.action, 2), maxActionLines).map(line => theme.fg('accent', line)),
+      ...visible.map(line => theme.fg('accent', line)),
+      ...(visible.length === action.length
+        ? []
+        : wrap(`Lines ${this.scroll + 1}-${this.scroll + visible.length} of ${action.length} · PgUp/PgDn to read the rest`, 2).map(
+            line => theme.fg('dim', line),
+          )),
       ...section('Why it was stopped', wrap(question.explanation)),
       ...(question.agentNote === undefined
         ? []
