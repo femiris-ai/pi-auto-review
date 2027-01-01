@@ -23,7 +23,7 @@ export interface PanelOptions {
   config: () => ReviewConfig
   save: (change: Partial<ReviewConfig>) => void
   registry: ModelRegistry
-  rules: Pick<RulesViewOptions, 'files' | 'check' | 'checksChains' | 'height' | 'onError'>
+  rules: Pick<RulesViewOptions, 'files' | 'names' | 'check' | 'checksChains' | 'height' | 'onError'>
   theme: Theme
   requestRender: () => void
   done: (result: PanelResult) => void

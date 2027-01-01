@@ -25,6 +25,7 @@ import { askUser } from './ask.ts'
 import { hidePermissionSystemCommands } from './autocomplete.ts'
 import { registerCommand } from './command.ts'
 import { extensionId, loadConfig } from './config.ts'
+import { knownNames } from './known-names.ts'
 import { decideByMode, modes } from './mode.ts'
 import { denialGuidance } from './policy.ts'
 import { approveToolName, createReferrals, forwardedAction } from './referral.ts'
@@ -354,6 +355,7 @@ export default function autoReview(pi: ExtensionAPI): void {
         session.ctx.ui.setStatus('pi-permission-system', undefined)
       }
     },
+    names: () => knownNames(pi),
     permissions: () => session && getPermissionsService(session.ctx.sessionManager.getSessionId()),
     checksChains: () => prompted,
     run,

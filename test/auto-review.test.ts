@@ -104,6 +104,7 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
     registerCommand: (name: string, options: { handler: (args: string, ctx: unknown) => Promise<void> }) => {
       commands.set(name, options.handler)
     },
+    getPendingNamespaces: () => [],
     getCommands: () => [{ name: 'permission-system:auto-approve' }, { name: 'permission-system:rules' }],
     sendUserMessage: (text: string) => dispatched.push(text),
     on: (name: string, handler: () => void) => handlers.set(name, handler),

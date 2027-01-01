@@ -1,6 +1,7 @@
 import type { ExtensionContext, KeybindingsManager, Theme } from '@earendil-works/pi-coding-agent'
 import type { Component } from '@earendil-works/pi-tui'
-import { replaceControlCharacters, stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui'
+import { visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui'
+import { plain } from './text.ts'
 
 const maxActionLines = 10
 const maxAgentNoteLines = 4
@@ -39,14 +40,6 @@ const options: readonly { choice: Choice; label: string; description: string }[]
     description: 'Opens the normal permission prompt, to allow it for the session or save a rule.',
   },
 ]
-
-/** Agent and reviewer text could otherwise carry escape sequences that redraw the dialog */
-function plain(text: string): string {
-  return stripTerminalSequences(text)
-    .split('\n')
-    .map(line => replaceControlCharacters(line.replaceAll('\t', '  ')))
-    .join('\n')
-}
 
 function clip(lines: string[], limit: number): string[] {
   return lines.length <= limit

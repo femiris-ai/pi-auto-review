@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileForNewRule, normally, overriddenBy, readRules, removeRule, ruleFiles, setRule } from '../src/rules.ts'
+import { knownNames } from '../src/known-names.ts'
 import { RulesView } from '../src/rules-view.ts'
 
 const [up, down, enter, escape] = ['\x1b[A', '\x1b[B', '\r', '\x1b']
@@ -36,6 +37,21 @@ const permission = (index: number): unknown => JSON.parse(text(index)).permissio
 const keysOf = (index: number, surface: string): string[] =>
   Object.keys((permission(index) as Record<string, object>)[surface]!)
 
+const github = { name: 'mcp__my_github', aliases: ['my-github'], description: 'Code hosting' }
+const pi = {
+  getPendingNamespaces: () => [{ namespace: { name: 'mcp__slow', aliases: ['slow'] } }, { namespace: { name: 'lab' } }],
+  getAllTools: () => [
+    { name: 'read', description: '' },
+    { name: 'mcp__my_github__search', namespace: github, description: 'Finds \x1b[2Jcode\nand more' },
+    { name: 'mcp__my_github__push', namespace: github, description: 'Pushes' },
+    { name: 'mcp__my_github__old', namespace: github, description: '', exposure: 'hidden' },
+  ],
+  getCommands: () => [
+    { name: 'skill:writing', source: 'skill', description: 'Writes' },
+    { name: 'permission', source: 'extension' },
+  ],
+}
+
 /** The rules page, pressed through and read as plain text */
 function open() {
   const errors: string[] = []
@@ -43,6 +59,7 @@ function open() {
   const theme = { fg: (_: string, line: string) => line, bold: (line: string) => line }
   const view = new RulesView({
     files,
+    names: knownNames(pi as never),
     check: () => undefined,
     checksChains: true,
     asks: 'Asks you.',
@@ -159,7 +176,7 @@ test('the page says in plain words what each kind of action does', () => {
 
   expect(shown).toMatch(/→ Run commands +asks · 1 exception/)
   expect(shown).toMatch(/Read files +runs/)
-  expect(shown).toMatch(/Protected files +no rule/)
+  expect(shown).toMatch(/Protected files +none/)
   expect(shown).toMatch(/my_tool +blocked/)
   expect(shown).toMatch(/Everything else +asks/)
   expect(shown).not.toContain('Outside: reading')
@@ -194,6 +211,53 @@ test('a pattern that could never match is explained instead of saved', () => {
   expect(page.press(enter, down, enter, ...'cd x && ls', enter)).toContain('Each command of a chain')
   expect(page.titles()).toHaveLength(3)
   expect(files.some(({ path }) => existsSync(path))).toBe(false)
+})
+
+const mcp = Array<string>(9).fill(down)
+const protectedFiles = Array<string>(8).fill(down)
+
+test('MCP servers and their tools are picked from a list', () => {
+  const page = open()
+  const servers = page.press(...mcp, enter, down, enter)
+
+  expect(servers).toMatch(/→ my-github +2 tools/)
+  expect(servers).toMatch(/slow +connecting/)
+  expect(servers).not.toContain('lab')
+  const tools = page.press(enter, down)
+  expect(tools).toContain('Finds code')
+  expect(tools).not.toMatch(/old|and more|\x1b\[2J/)
+  expect(page.press(enter, enter, enter)).toMatch(/→ my-github: search +runs/)
+  // The whole server comes before its tools, so the tool keeps its own answer
+  expect(page.press(down, enter, enter, enter, enter, down, down, enter)).toMatch(/→ my-github: all tools +blocked/)
+  expect(permission(0)).toEqual({ mcp: { 'mcp__my_github__*': 'deny', mcp__my_github__search: 'allow' } })
+  expect(keysOf(0, 'mcp')).toEqual(['mcp__my_github__*', 'mcp__my_github__search'])
+  expect(page.titles()).toEqual(['Rules', 'Use MCP tools'])
+})
+
+test('a list can be searched, and a name that is not on it typed', () => {
+  const page = open()
+
+  expect(page.press(...mcp, down, enter, down, enter, ...'writ')).not.toContain('Type a name')
+  page.press(enter, enter, down, down, enter)
+  expect(permission(0)).toEqual({ skill: { writing: 'deny' } })
+  page.press(down, enter, down, enter, ...'test-*', enter)
+  expect(page.titles().at(-1)).toBe('test-*')
+})
+
+test('protected files offer no way to shut out every file, but one to take it back', () => {
+  const page = open()
+  expect(page.press(...protectedFiles, enter)).toMatch(/→ Protect files…/)
+  expect(page.press(enter, '*', enter)).toContain('every tool out of all of them')
+  page.press('\x15', ...'*.env', enter, enter, down, down, enter, escape)
+  expect(permission(0)).toEqual({ path: { '*.env': 'deny' } })
+  expect(page.press()).toMatch(/→ Protected files +1 rule$/m)
+
+  write(0, '{"permission":{"path":{"*":"deny","*.env":"deny"}}}')
+  const locked = open()
+  expect(locked.press()).toMatch(/Protected files +blocked · 1 exception/)
+  expect(locked.press(...protectedFiles, enter)).toMatch(/→ Every file +blocked/)
+  locked.press(enter, down, enter)
+  expect(permission(0)).toEqual({ path: { '*.env': 'deny' } })
 })
 
 test('a file that cannot be read is reported and left alone', () => {

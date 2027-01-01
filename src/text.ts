@@ -1,3 +1,5 @@
+import { replaceControlCharacters, stripTerminalSequences } from '@earendil-works/pi-tui'
+
 const truncationTag = '\n...[truncated]...\n'
 
 export function approximateTokens(text: string): number {
@@ -55,4 +57,12 @@ export function truncateToFit(
   }
 
   return { text: fitted, rendered: fittedRendered }
+}
+
+/** Text from agents, models and servers could otherwise carry escape sequences that redraw the screen */
+export function plain(text: string): string {
+  return stripTerminalSequences(text)
+    .split('\n')
+    .map(line => replaceControlCharacters(line.replaceAll('\t', '  ')))
+    .join('\n')
 }

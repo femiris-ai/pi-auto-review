@@ -1,4 +1,5 @@
 import type { ReviewConfig } from './config.ts'
+import type { KnownName } from './known-names.ts'
 import type { Mode } from './mode.ts'
 import type { Page, PanelResult } from './panel.ts'
 import type { PermissionsService } from '@gotgenes/pi-permission-system'
@@ -18,6 +19,8 @@ export interface CommandTarget {
   reload: () => void
   mode: () => Mode
   setMode: (mode: Mode) => void
+  /** What a rule can be picked from, by surface */
+  names: () => Record<string, KnownName[]>
   /** The permission system's own answers, undefined while it is not loaded */
   permissions: () => PermissionsService | undefined
   /** Whether it can take a chain of commands apart yet */
@@ -45,6 +48,7 @@ async function openPanel(ctx: ExtensionContext, target: CommandTarget, page: Pag
           registry: ctx.modelRegistry,
           rules: {
             files: ruleFiles(ctx.cwd, ctx.isProjectTrusted()),
+            names: target.names(),
             check: command => target.permissions()?.checkPermission('bash', command),
             checksChains: target.checksChains(),
             height: tui.terminal.rows,
