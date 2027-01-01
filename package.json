@@ -1,8 +1,8 @@
 {
   "name": "pi-auto-review",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "Automatic permission reviews for pi-permission-system that hand every block straight to you",
+  "description": "Permission modes and automatic reviews for pi-permission-system",
   "keywords": [
     "pi-package",
     "pi-extension",

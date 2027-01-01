@@ -9,8 +9,6 @@ export interface CommandTarget {
   config: () => ReviewConfig | undefined
   /** Reads the config again and reviews with it from the next ask on */
   reload: () => void
-  paused: () => boolean
-  setPaused: (paused: boolean) => void
 }
 
 const askTimeouts: readonly { label: string; value: number | undefined }[] = [
@@ -21,7 +19,7 @@ const askTimeouts: readonly { label: string; value: number | undefined }[] = [
 ]
 
 /** The picked option, wrapped so that one whose value is undefined differs from backing out */
-async function pick<T>(
+export async function pick<T>(
   ctx: ExtensionContext,
   title: string,
   options: readonly { label: string; value: T }[],
@@ -61,7 +59,7 @@ async function pickModel(
   return model && { provider: provider.value, model: model.value }
 }
 
-async function pickChange(ctx: ExtensionContext, target: CommandTarget): Promise<Partial<ReviewConfig> | 'paused' | undefined> {
+async function pickChange(ctx: ExtensionContext, target: CommandTarget): Promise<Partial<ReviewConfig> | undefined> {
   const config = target.config()!
   const timeout = askTimeouts.find(({ value }) => value === config.askTimeoutMs)?.label ?? `${config.askTimeoutMs! / 1000} seconds`
   const setting = await pick(
@@ -75,7 +73,6 @@ async function pickChange(ctx: ExtensionContext, target: CommandTarget): Promise
         label: `Subagent blocks: ${config.subagentBlocks === 'user' ? 'ask me' : 'ask the main model first'}`,
         value: 'subagents',
       },
-      { label: target.paused() ? 'Resume reviews' : 'Pause reviews for this session (every ask comes to you)', value: 'pause' },
     ],
     undefined as string | undefined,
   )
@@ -107,38 +104,49 @@ async function pickChange(ctx: ExtensionContext, target: CommandTarget): Promise
 
       return choice === undefined ? {} : { subagentBlocks: choice.value }
     }
-    case 'pause':
-      return 'paused'
     default:
       return undefined
   }
 }
 
+/** The config, or undefined once the user was told that its file cannot be read */
+export function readableConfig(ctx: ExtensionContext, target: CommandTarget): ReviewConfig | undefined {
+  const config = target.config()
+  if (config === undefined) {
+    ctx.ui.notify(`Auto-review is off: ${configPath()} cannot be read. Fix it, then /reload.`, 'error')
+  }
+
+  return config
+}
+
+export function saveChange(ctx: ExtensionContext, target: CommandTarget, change: Partial<ReviewConfig>): void {
+  try {
+    saveConfig(change)
+    target.reload()
+  } catch (error) {
+    ctx.ui.notify(`Could not save ${configPath()}: ${String(error)}`, 'error')
+  }
+}
+
+/** Back to the menu after every change, until Esc */
+export async function openReviewerMenu(ctx: ExtensionContext, target: CommandTarget): Promise<void> {
+  for (;;) {
+    const change = await pickChange(ctx, target)
+    if (change === undefined) {
+      return
+    }
+    if (Object.keys(change).length > 0) {
+      saveChange(ctx, target, change)
+    }
+  }
+}
+
 export function registerCommand(pi: ExtensionAPI, target: CommandTarget): void {
   pi.registerCommand('auto-review', {
-    description: 'Change the automatic permission reviewer, or pause it',
+    description: 'Change the automatic permission reviewer',
     handler: async (_args, ctx) => {
-      if (target.config() === undefined) {
-        ctx.ui.notify(`Auto-review is off: ${configPath()} cannot be read. Fix it, then /reload.`, 'error')
-
-        return
-      }
-      // Back to the menu after every change, until Esc
-      for (;;) {
-        const change = await pickChange(ctx, target)
-        if (change === undefined) {
-          return
-        }
-        if (change === 'paused') {
-          target.setPaused(!target.paused())
-        } else if (Object.keys(change).length > 0) {
-          try {
-            saveConfig(change)
-            target.reload()
-          } catch (error) {
-            ctx.ui.notify(`Could not save ${configPath()}: ${String(error)}`, 'error')
-          }
-        }
+      if (readableConfig(ctx, target) !== undefined) {
+        await openReviewerMenu(ctx, target)
       }
     },
   })

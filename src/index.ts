@@ -1,5 +1,7 @@
 import type { Answer, Question } from './ask.ts'
+import type { CommandTarget } from './command.ts'
 import type { ReviewConfig } from './config.ts'
+import type { Mode } from './mode.ts'
 import type { ContextFile } from './policy.ts'
 import type { Review, Reviewer } from './reviewer.ts'
 import type { UserDecision } from './transcript.ts'
@@ -23,6 +25,8 @@ import {
 import { askUser } from './ask.ts'
 import { registerCommand } from './command.ts'
 import { extensionId, loadConfig } from './config.ts'
+import { decideByMode, modes } from './mode.ts'
+import { registerPermissionCommand } from './permission-command.ts'
 import { denialGuidance } from './policy.ts'
 import { approveToolName, createReferrals, forwardedAction } from './referral.ts'
 import { createReviewer } from './reviewer.ts'
@@ -40,15 +44,15 @@ interface Session {
   config: ReviewConfig
   review: Reviewer
   controller: AbortController
-  /** Asks skip the reviewer and go to the user */
-  paused: boolean
+  mode: Mode
   dispose?: (() => void) | undefined
 }
 
 /** An ask left to the permission system's own prompt, until the user answers it */
 interface HandedOver {
   details: PromptPermissionDetails
-  notice: string[]
+  /** What the review said, when one ran */
+  notice?: string[]
 }
 
 /** The permission system lets no reviewer approve these, so only its own prompt can */
@@ -106,8 +110,8 @@ export default function autoReview(pi: ExtensionAPI): void {
   let shownRequestId: string | undefined
 
   function renderStatus(): void {
-    if (session?.paused) {
-      session.ctx.ui.setStatus(extensionId, `${authorizerName} paused`)
+    if (session !== undefined && session.mode !== 'auto') {
+      session.ctx.ui.setStatus(extensionId, `permissions: ${modes[session.mode].label.toLowerCase()}`)
 
       return
     }
@@ -148,10 +152,15 @@ export default function autoReview(pi: ExtensionAPI): void {
     details: PromptPermissionDetails,
     log: AuthorizerLog,
   ): Promise<AuthorizerVerdict> {
-    if (current.paused) {
-      log.review('auto_review.paused', { requestId: details.requestId })
+    const byMode = decideByMode(current.mode, details, current.ctx.cwd)
+    if (byMode !== undefined) {
+      log.review('auto_review.mode', { requestId: details.requestId, mode: current.mode, outcome: byMode.kind })
+      if (byMode.kind === 'defer') {
+        // A later review has to know what the user answers
+        handedOver.set(details.requestId, { details })
+      }
 
-      return { kind: 'defer' }
+      return byMode
     }
     // It only grants what a review already left to the main model
     if (details.toolName === approveToolName && !details.forwarding) {
@@ -283,10 +292,21 @@ export default function autoReview(pi: ExtensionAPI): void {
       referrals.registerTool()
     }
     const controller = new AbortController()
-    session = { ctx, config, review: makeReviewer(ctx, config, controller), controller, paused: false }
+    session = { ctx, config, review: makeReviewer(ctx, config, controller), controller, mode: config.mode }
   })
 
-  registerCommand(pi, {
+  /** Extension commands run at once, even while the agent works */
+  function run(command: string): boolean {
+    const [name] = command.split(' ')
+    if (!pi.getCommands().some(known => known.name === name)) {
+      return false
+    }
+    pi.sendUserMessage(`/${command}`, { expandPromptTemplates: true })
+
+    return true
+  }
+
+  const commandTarget: CommandTarget = {
     config: () => session?.config,
     reload: () => {
       if (session !== undefined) {
@@ -294,13 +314,24 @@ export default function autoReview(pi: ExtensionAPI): void {
         session.review = makeReviewer(session.ctx, session.config, session.controller)
       }
     },
-    paused: () => session?.paused ?? false,
-    setPaused: paused => {
-      if (session !== undefined) {
-        session.paused = paused
-        renderStatus()
+  }
+  registerCommand(pi, commandTarget)
+  registerPermissionCommand(pi, {
+    ...commandTarget,
+    mode: () => session?.mode ?? 'ask',
+    setMode: mode => {
+      if (session === undefined) {
+        return
+      }
+      const wasFull = session.mode === 'full'
+      session.mode = mode
+      renderStatus()
+      // No reviewer may approve a path ask, so full access needs the permission system's own switch too
+      if (wasFull !== (mode === 'full')) {
+        run(`permission-system:auto-approve ${mode === 'full' ? 'on' : 'off'}`)
       }
     },
+    run,
   })
 
   // Fires after every `session_start` and before any ask, and may repeat

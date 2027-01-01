@@ -1,7 +1,9 @@
+import type { StartMode } from './mode.ts'
 import type { ThinkingLevel } from '@earendil-works/pi-ai'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { getAgentDir } from '@earendil-works/pi-coding-agent'
+import { startModes } from './mode.ts'
 
 export const extensionId = 'pi-auto-review'
 export const codexProvider = 'openai-codex'
@@ -13,6 +15,8 @@ export const defaultsEntry = '$defaults'
 export type RuleListName = 'environment' | 'allow' | 'soft_deny' | 'hard_deny'
 
 export interface ReviewConfig {
+  /** The mode a session starts in */
+  mode: StartMode
   provider: string
   model: string
   /** Used by the second pass; the first runs at the least effort the model has */
@@ -28,6 +32,7 @@ export interface ReviewConfig {
 }
 
 export const defaultConfig: ReviewConfig = {
+  mode: 'auto',
   provider: codexProvider,
   model: codexAutoReviewModel,
   reasoning: 'medium',
@@ -63,8 +68,10 @@ function readConfigFile(): Partial<ReviewConfig> {
 
 export function loadConfig(): ReviewConfig {
   const file = readConfigFile()
+  const config = { ...defaultConfig, ...file, autoMode: { ...defaultConfig.autoMode, ...file.autoMode } }
 
-  return { ...defaultConfig, ...file, autoMode: { ...defaultConfig.autoMode, ...file.autoMode } }
+  // Full access and misspelled modes ask instead
+  return startModes.includes(config.mode) ? config : { ...config, mode: 'ask' }
 }
 
 /** Keeps whatever else the file sets; a field changed to undefined leaves it */

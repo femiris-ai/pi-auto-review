@@ -1,6 +1,26 @@
 # pi-auto-review
 
-Automatic permission reviews for [`@gotgenes/pi-permission-system`](https://github.com/gotgenes/pi-packages/tree/main/packages/pi-permission-system). A reviewer model judges every ask first. What it clears runs; what it blocks goes straight to you.
+Permission modes and automatic reviews for [`@gotgenes/pi-permission-system`](https://github.com/gotgenes/pi-packages/tree/main/packages/pi-permission-system). `/permission` picks how much the agent may do without asking you.
+
+## Modes
+
+| Mode        | `/permission …` | What happens to an ask                                                                 |
+| ----------- | --------------- | -------------------------------------------------------------------------------------- |
+| Read only   | `read-only`     | File edits are refused, anything else asks you                                         |
+| Ask me      | `ask`           | Everything asks you, no model looks at it                                              |
+| Accept edits | `edits`        | File edits in the project run, anything else asks you                                  |
+| Auto-review | `auto`          | A reviewer model judges everything, and what it blocks goes to you (the default)       |
+| Full access | `full`          | Everything runs, unchecked                                                             |
+
+A mode decides only what your rules leave on `ask`: `allow` and `deny` rules hold in all of them, so a tool your rules allow also runs in Read only. Shell commands can change files too, and those are asked about rather than refused.
+
+- `/permission` alone opens a menu, which also leads to the rules in effect (`/permission rules`) and the reviewer settings.
+- A mode lasts until the session ends or reloads. The menu's "New sessions start in" saves the one to start with, which cannot be Full access.
+- Accept edits still asks about `.git`, `.pi` and Pi's agent directory, where an edit could run code or loosen permissions.
+- Full access turns on pi-permission-system's own auto-approve while it lasts. An agent's change to pi-permission-system's policy files still asks you.
+- Subagents' asks follow the mode of the session they are forwarded to.
+
+## Auto-review
 
 - **A block asks you at once**, in a dialog that shows the whole action, why it was stopped (in the language you write in) and what the agent said about it. There is no denial count to reach first.
 - **A subagent's block goes to the main model first**, since it handed out the task. It gets the full command and the reason, the subagent asks it through `contact_supervisor` from [`pi-subagents`](https://www.npmjs.com/package/pi-subagents), and an approval covers exactly that command, once. This holds only for deletions, exposed local services and skipped safety checks; every other rule, and anything you ruled out, comes to you.
@@ -19,7 +39,7 @@ pi remove npm:@mzwing/pi-permission-auto-review
 pi install git:github.com/femiriss/pi-auto-review
 ```
 
-pi-permission-system's config has to name it:
+pi-permission-system's config has to name it, or no mode has any effect:
 
 ```json
 { "authorizerChain": ["auto-review"] }
@@ -27,12 +47,13 @@ pi-permission-system's config has to name it:
 
 ## Configuration
 
-`/auto-review` changes the reviewer model, its reasoning, how long questions wait and who decides for subagents, and applies it at once. It can also pause reviews for the session: every ask then goes to you, unreviewed.
+`/auto-review` changes the reviewer model, its reasoning, how long questions wait and who decides for subagents, and applies it at once.
 
 The settings live in `extensions/pi-auto-review/config.json` under Pi's agent directory. After editing it by hand, run `/reload`.
 
 | Field        | Default             | Description                                      |
 | ------------ | ------------------- | ------------------------------------------------ |
+| `mode`       | `auto`              | Mode a session starts in: `read-only`, `ask`, `edits` or `auto` |
 | `provider`   | `openai-codex`      | Pi provider id of the reviewer                   |
 | `model`      | `codex-auto-review` | Reviewer model id                                |
 | `reasoning`  | `medium`            | Reasoning level of the second pass               |

@@ -81,7 +81,8 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
   const models: string[] = []
   const picks: (string | undefined)[] = []
   const menus: string[][] = []
-  let command: ((args: string, ctx: unknown) => Promise<void>) | undefined
+  const commands = new Map<string, (args: string, ctx: unknown) => Promise<void>>()
+  const dispatched: string[] = []
   const notifications: string[] = []
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
   const channels = new Map<string, (data: unknown) => void>()
@@ -98,9 +99,11 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
     registerTool: (tool: { execute: (callId: string, params: unknown) => Promise<unknown> }) => {
       approve = id => tool.execute('', { id })
     },
-    registerCommand: (_name: string, options: { handler: typeof command }) => {
-      command = options.handler
+    registerCommand: (name: string, options: { handler: (args: string, ctx: unknown) => Promise<void> }) => {
+      commands.set(name, options.handler)
     },
+    getCommands: () => [{ name: 'permission-system:auto-approve' }, { name: 'permission-system:rules' }],
+    sendUserMessage: (text: string) => dispatched.push(text),
     on: (name: string, handler: () => void) => handlers.set(name, handler),
     events: { on: (name: string, handler: () => void) => channels.set(name, handler), emit: () => {} },
   } as never)
@@ -115,6 +118,7 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
   } as never)
   const ctx = {
     hasUI,
+    cwd: root,
     mode: 'tui',
     signal: undefined,
     ui: {
@@ -187,8 +191,28 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
     command: (...choices: (string | undefined)[]) => {
       picks.push(...choices)
 
-      return command!('', ctx)
+      return commands.get('auto-review')!('', ctx)
     },
+    /** Runs /permission with `args`, picking like `command` */
+    permission: (args: string, ...choices: (string | undefined)[]) => {
+      picks.push(...choices)
+
+      return commands.get('permission')!(args, ctx)
+    },
+    /** The commands of other extensions it ran */
+    dispatched,
+    /** An edit of `path`, as the permission system resolved it */
+    askEdit: (path: string, surface = 'edit'): Promise<AuthorizerVerdict> =>
+      authorize!(
+        {
+          requestId: path,
+          toolName: 'edit',
+          accessIntent: { surface, matchValues: [path], boundaryValue: path },
+          payload: { request: { value: path }, evidence: [] },
+        } as unknown as PromptPermissionDetails,
+        {} as never,
+        { review: () => {}, debug: () => {} } as never,
+      ),
     widget: () => widget,
     /** The dialog on screen, once the review behind it is through */
     screen: async (width = 80) => {
@@ -375,14 +399,96 @@ test('/auto-review offers the Codex reviewer Pi hides, and backing out changes n
   expect(() => readFileSync(configPath())).toThrow()
 })
 
-test('paused, every ask goes to the user unreviewed until reviews resume', async () => {
+test('ask mode leaves every ask to the user, and the reviewer learns the answer afterwards', async () => {
   const session = start([allow])
-  await session.command('Pause')
+  await session.permission('ask')
 
   expect(await session.ask('a')).toEqual({ kind: 'defer' })
   expect(session.prompts).toHaveLength(0)
-  await session.command('Resume')
+  session.decided('a', 'user_denied')
+  await session.permission('auto')
+  session.branch.push(bashResult('a', true), bashCall('b', 'rm -rf build'))
+  expect(await session.ask('b')).toEqual({ kind: 'allow' })
+  expect(session.prompts[0]).toContain('{\\"user_decision\\":\\"denied\\",\\"id\\":\\"1.0\\"}')
+})
+
+test('accept edits runs edits inside the project and asks about the rest', async () => {
+  // Pi's own directory lies elsewhere, as it does for a real project
+  const agentDir = mkdtempSync(join(tmpdir(), 'pi-auto-review-agent-'))
+  process.env.PI_CODING_AGENT_DIR = agentDir
+  const session = start([])
+  await session.permission('edits')
+
+  expect(await session.askEdit(join(root, 'src/new.ts'))).toEqual({ kind: 'allow' })
+  expect(await session.askEdit(join(root, '..notes'))).toEqual({ kind: 'allow' })
+  expect(await session.askEdit(join(root, '../other/a.ts'))).toEqual({ kind: 'defer' })
+  expect(await session.askEdit(`${root}-other/a.ts`)).toEqual({ kind: 'defer' })
+  expect(await session.askEdit(join(root, '.git/hooks/pre-commit'))).toEqual({ kind: 'defer' })
+  expect(await session.askEdit(join(root, '.pi/settings.json'))).toEqual({ kind: 'defer' })
+  expect(await session.ask('a')).toEqual({ kind: 'defer' })
+  expect(session.prompts).toHaveLength(0)
+  rmSync(agentDir, { recursive: true })
+})
+
+test("accept edits asks about Pi's own files, even in a project that contains them", async () => {
+  const session = start([])
+  await session.permission('edits')
+
+  expect(await session.askEdit(join(root, 'extensions/pi-auto-review/config.json'))).toEqual({ kind: 'defer' })
+})
+
+test('read only refuses file changes and asks about the rest', async () => {
+  const session = start([])
+  await session.permission('read-only')
+
+  expect(await session.askEdit(join(root, 'a.ts'))).toMatchObject({ kind: 'deny' })
+  expect(await session.askEdit('/etc/hosts', 'external_directory_write')).toMatchObject({ kind: 'deny' })
+  expect(await session.ask('a')).toEqual({ kind: 'defer' })
+})
+
+test("full access allows everything, and holds the permission system's auto-approve only while it lasts", async () => {
+  const session = start([])
+  await session.permission('', 'Full access')
+
   expect(await session.ask('a')).toEqual({ kind: 'allow' })
+  expect(session.dispatched).toEqual(['/permission-system:auto-approve on'])
+  await session.permission('ask')
+  await session.permission('edits')
+  expect(session.dispatched).toEqual(['/permission-system:auto-approve on', '/permission-system:auto-approve off'])
+})
+
+test('/permission marks the current mode, reaches the reviewer settings and saves the start mode', async () => {
+  const session = start([])
+  await session.permission('', 'New sessions', 'Accept edits', 'Reviewer', undefined, undefined)
+
+  expect(session.menus[0]!.filter(option => option.endsWith('✓'))).toEqual([expect.stringContaining('Auto-review')])
+  expect(session.menus[1]).not.toContain('Full access')
+  expect(JSON.parse(readFileSync(configPath(), 'utf8'))).toEqual({ mode: 'edits' })
+  expect(await start([]).ask('a')).toEqual({ kind: 'defer' })
+})
+
+test('/permission rules opens the rules of the permission system', async () => {
+  const session = start([])
+  await session.permission('rules')
+  await session.permission('', 'Rules')
+
+  expect(session.dispatched).toEqual(['/permission-system:rules', '/permission-system:rules'])
+})
+
+test('an unknown mode changes nothing', async () => {
+  const session = start([allow])
+  await session.permission('fulll')
+
+  expect(session.notifications).toEqual([expect.stringContaining('Usage')])
+  expect(await session.ask('a')).toEqual({ kind: 'allow' })
+  expect(session.prompts).toHaveLength(1)
+})
+
+test('a config cannot start a session in full access', async () => {
+  mkdirSync(dirname(configPath()), { recursive: true })
+  writeFileSync(configPath(), '{"mode":"full"}')
+
+  expect(await start([]).ask('a')).toEqual({ kind: 'defer' })
 })
 
 const cleanup = 'python3 - <<EOF\nimport shutil; shutil.rmtree("gui")\nEOF'
