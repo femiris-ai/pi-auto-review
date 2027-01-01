@@ -15,7 +15,7 @@ import {
 } from '@gotgenes/pi-permission-system'
 import { hidePermissionSystemCommands } from '../src/autocomplete.ts'
 import { configPath } from '../src/config.ts'
-import autoReview from '../src/index.ts'
+import permission from '../src/index.ts'
 
 const allow = '<block>no</block>'
 const block = '<block>yes</block>'
@@ -26,7 +26,7 @@ let root = ''
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'pi-auto-review-'))
+  root = mkdtempSync(join(tmpdir(), 'pi-permission-'))
   process.env.PI_CODING_AGENT_DIR = root
 })
 
@@ -95,7 +95,7 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
   const messages: string[] = []
   let approve: ((id: string) => Promise<unknown>) | undefined
 
-  autoReview({
+  permission({
     getAllTools: () => (subagents ? [{ name: 'contact_supervisor', sourceInfo: { source: 'npm:pi-subagents' } }] : []),
     sendMessage: (message: { content: string }) => messages.push(message.content),
     registerTool: (tool: { execute: (callId: string, params: unknown) => Promise<unknown> }) => {
@@ -457,7 +457,7 @@ test('ask mode leaves every ask to the user, and the reviewer learns the answer 
 
 test('accept edits runs edits inside the project and asks about the rest', async () => {
   // Pi's own directory lies elsewhere, as it does for a real project
-  const agentDir = mkdtempSync(join(tmpdir(), 'pi-auto-review-agent-'))
+  const agentDir = mkdtempSync(join(tmpdir(), 'pi-permission-agent-'))
   process.env.PI_CODING_AGENT_DIR = agentDir
   const session = start([])
   await session.permission('edits')
@@ -477,7 +477,7 @@ test("accept edits asks about Pi's own files, even in a project that contains th
   const session = start([])
   await session.permission('edits')
 
-  expect(await session.askEdit(join(root, 'extensions/pi-auto-review/config.json'))).toEqual({ kind: 'defer' })
+  expect(await session.askEdit(join(root, 'extensions/pi-permission/config.json'))).toEqual({ kind: 'defer' })
 })
 
 test('read only refuses file changes and asks about the rest', async () => {

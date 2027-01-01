@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import type { PromptPermissionDetails } from '@gotgenes/pi-permission-system'
 import { randomUUID } from 'node:crypto'
+import { extensionId } from './config.ts'
 
 export const approveToolName = 'approve_subagent_action'
 
@@ -80,7 +81,7 @@ export function createReferrals(pi: ExtensionAPI): Referrals {
       pending.set(id, { key: keyOf(details, command), command, agent })
       pi.sendMessage(
         {
-          customType: 'pi-auto-review',
+          customType: extensionId,
           display: true,
           content: [
             `The permission review stopped a command of your subagent "${agent}" and leaves the decision to you (request ${id}).`,

@@ -110,7 +110,7 @@ function buildQuestion(
   }
 }
 
-export default function autoReview(pi: ExtensionAPI): void {
+export default function permission(pi: ExtensionAPI): void {
   const agentDir = resolve(getAgentDir())
   const handedOver = new Map<string, HandedOver>()
   const decisions = new Map<string, UserDecision>()

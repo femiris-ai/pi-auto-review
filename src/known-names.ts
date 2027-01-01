@@ -19,7 +19,11 @@ const mcpPrefix = 'mcp__'
 const skillPrefix = 'skill:'
 
 /** Servers and skills describe themselves, often at length */
-const firstLine = (text: string | undefined): string => plain(text ?? '').trim().split('\n')[0]!.slice(0, 200)
+const firstLine = (text: string | undefined): string => {
+  const line = plain(text ?? '').trim().split('\n')[0]!
+
+  return line.length > 200 ? `${line.slice(0, 199)}…` : line
+}
 
 /** The MCP servers Pi has connected or is connecting to, each with its tools */
 function mcpServers(pi: ExtensionAPI): KnownName[] {

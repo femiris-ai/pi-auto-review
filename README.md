@@ -1,4 +1,4 @@
-# pi-auto-review
+# pi-permission
 
 Permission modes and automatic reviews for [`@gotgenes/pi-permission-system`](https://github.com/gotgenes/pi-packages/tree/main/packages/pi-permission-system). `/permission` picks how much the agent may do without asking you.
 
@@ -58,7 +58,7 @@ It registers under the name `auto-review`, the same as `@mzwing/pi-permission-au
 
 ```bash
 pi remove npm:@mzwing/pi-permission-auto-review
-pi install git:github.com/femiriss/pi-auto-review
+pi install git:github.com/femiriss/pi-permission
 ```
 
 pi-permission-system's config has to name it, or no mode has any effect:
@@ -69,7 +69,7 @@ pi-permission-system's config has to name it, or no mode has any effect:
 
 ## Configuration
 
-The settings of the `/permission` panel live in `extensions/pi-auto-review/config.json` under Pi's agent directory. After editing it by hand, run `/reload`.
+The settings of the `/permission` panel live in `extensions/pi-permission/config.json` under Pi's agent directory. After editing it by hand, run `/reload`.
 
 | Field        | Default             | Description                                      |
 | ------------ | ------------------- | ------------------------------------------------ |

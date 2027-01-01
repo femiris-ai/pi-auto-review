@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { getAgentDir } from '@earendil-works/pi-coding-agent'
 import { startModes } from './mode.ts'
 
-export const extensionId = 'pi-auto-review'
+export const extensionId = 'pi-permission'
 export const codexProvider = 'openai-codex'
 export const codexAutoReviewModel = 'codex-auto-review'
 /** Stands for the built-in entries of a rule list, spliced in where it appears */
