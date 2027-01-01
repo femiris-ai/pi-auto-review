@@ -58,7 +58,7 @@ It registers under the name `auto-review`, the same as `@mzwing/pi-permission-au
 
 ```bash
 pi remove npm:@mzwing/pi-permission-auto-review
-pi install git:github.com/femiriss/pi-permission
+pi install git:github.com/femiris-ai/pi-permission
 ```
 
 pi-permission-system's config has to name it, or no mode has any effect:
