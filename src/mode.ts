@@ -10,11 +10,11 @@ export type Mode = 'read-only' | 'ask' | 'edits' | 'auto' | 'full'
 export type StartMode = Exclude<Mode, 'full'>
 
 export const modes: Readonly<Record<Mode, { label: string; description: string }>> = {
-  'read-only': { label: 'Read only', description: 'file edits are refused, anything else asks you' },
-  ask: { label: 'Ask me', description: 'everything asks you, no model looks at it' },
-  edits: { label: 'Accept edits', description: 'file edits in this project run, anything else asks you' },
-  auto: { label: 'Auto-review', description: 'a model checks everything, and only what it blocks asks you' },
-  full: { label: 'Full access', description: 'everything your rules do not deny runs, unchecked' },
+  'read-only': { label: 'Read only', description: 'File edits are refused, anything else asks you.' },
+  ask: { label: 'Ask me', description: 'Everything asks you, no model looks at it.' },
+  edits: { label: 'Accept edits', description: 'File edits in this project run, anything else asks you.' },
+  auto: { label: 'Auto-review', description: 'A model checks everything, and only what it blocks asks you.' },
+  full: { label: 'Full access', description: 'Everything your rules do not deny runs, unchecked.' },
 }
 
 export const modeNames = Object.keys(modes) as Mode[]

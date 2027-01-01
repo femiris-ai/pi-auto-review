@@ -14,8 +14,15 @@ Permission modes and automatic reviews for [`@gotgenes/pi-permission-system`](ht
 
 A mode decides only what your rules leave on `ask`: `allow` and `deny` rules hold in all of them, so a tool your rules allow also runs in Read only. Shell commands can change files too, and those are asked about rather than refused.
 
-- `/permission` alone opens a menu, which also leads to the rules in effect (`/permission rules`) and the reviewer settings.
-- A mode lasts until the session ends or reloads. The menu's "New sessions start in" saves the one to start with, which cannot be Full access.
+`/permission` alone opens a panel with three pages, which Tab turns:
+
+- **Mode** picks the mode of this session.
+- **Auto-review** changes the reviewer model, its reasoning, how long questions wait and who decides for subagents.
+- **More** picks the mode new sessions start in, and opens the rules in effect (also `/permission rules`).
+
+Hosts without Pi's terminal UI get a plain list of the modes; the other settings are in the [config file](#configuration).
+
+- A mode lasts until the session ends or reloads. New sessions cannot start in Full access.
 - Accept edits still asks about `.git`, `.pi` and Pi's agent directory, where an edit could run code or loosen permissions.
 - Full access turns on pi-permission-system's own auto-approve while it lasts. An agent's change to pi-permission-system's policy files still asks you.
 - Subagents' asks follow the mode of the session they are forwarded to.
@@ -47,9 +54,7 @@ pi-permission-system's config has to name it, or no mode has any effect:
 
 ## Configuration
 
-`/auto-review` changes the reviewer model, its reasoning, how long questions wait and who decides for subagents, and applies it at once.
-
-The settings live in `extensions/pi-auto-review/config.json` under Pi's agent directory. After editing it by hand, run `/reload`.
+The settings of the `/permission` panel live in `extensions/pi-auto-review/config.json` under Pi's agent directory. After editing it by hand, run `/reload`.
 
 | Field        | Default             | Description                                      |
 | ------------ | ------------------- | ------------------------------------------------ |

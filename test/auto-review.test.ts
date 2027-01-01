@@ -70,6 +70,7 @@ function reply(text: string): Partial<AssistantMessage> {
     : { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop', usage }
 }
 
+const [down, tab, enter, escape] = ['\x1b[B', '\t', '\r', '\x1b']
 const keys: Record<string, string> = { 'tui.select.pageDown': 'd', 'tui.select.confirm': '\r', 'tui.select.cancel': '\x1b', 'tui.select.down': 'j', 'tui.select.up': 'k' }
 const theme = { fg: (_: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text }
 
@@ -79,8 +80,6 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
   const branch: SessionEntry[] = [entry('user', { role: 'user', content: 'rebuild it' }), bashCall('a', 'rm -rf build')]
   const prompts: string[] = []
   const models: string[] = []
-  const picks: (string | undefined)[] = []
-  const menus: string[][] = []
   const commands = new Map<string, (args: string, ctx: unknown) => Promise<void>>()
   const dispatched: string[] = []
   const notifications: string[] = []
@@ -123,12 +122,7 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
     signal: undefined,
     ui: {
       input: async () => note,
-      select: async (_title: string, options: string[]) => {
-        menus.push(options)
-        const wanted = picks.shift()
-
-        return wanted === undefined ? undefined : options.find(option => option.startsWith(wanted))
-      },
+      select: async () => undefined,
       custom: (factory: (...args: unknown[]) => Component) =>
         new Promise(resolve => {
           const matches = (data: string, key: string) => keys[key] === data
@@ -185,19 +179,23 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
         { review: () => {}, debug: () => {} } as never,
       ),
     models,
-    menus,
     notifications,
-    /** Runs /auto-review, picking the option that starts with each text, then Esc */
-    command: (...choices: (string | undefined)[]) => {
-      picks.push(...choices)
+    permission: (args: string) => commands.get('permission')!(args, ctx),
+    /** Opens the /permission panel, presses `data`, and returns what it showed last */
+    panel: async (...data: string[]) => {
+      const closed = commands.get('permission')!('', ctx)
+      let shown = ''
+      for (const key of data) {
+        dialog!.handleInput!(key)
+        shown = dialog?.render(80).join('\n') ?? shown
+      }
+      // An open model list takes one of its own
+      while (dialog !== undefined) {
+        dialog.handleInput!(escape)
+      }
+      await closed
 
-      return commands.get('auto-review')!('', ctx)
-    },
-    /** Runs /permission with `args`, picking like `command` */
-    permission: (args: string, ...choices: (string | undefined)[]) => {
-      picks.push(...choices)
-
-      return commands.get('permission')!(args, ctx)
+      return shown
     },
     /** The commands of other extensions it ran */
     dispatched,
@@ -374,11 +372,11 @@ test('a config that is not JSON leaves every ask to the user', () => {
   expect(session.notifications).toHaveLength(1)
 })
 
-test('/auto-review switches the reviewer at once and keeps the rest of the file', async () => {
+test('the panel switches the reviewer at once and keeps the rest of the file', async () => {
   mkdirSync(dirname(configPath()), { recursive: true })
   writeFileSync(configPath(), '{"maxRetries":5}')
   const session = start([allow])
-  await session.command('Reviewer', 'other', 'small', 'Unanswered', '5 minutes')
+  const shown = await session.panel(tab, enter, ...'small', enter, down, down, enter, enter)
   await session.ask('a')
 
   expect(session.models).toEqual(['other/small'])
@@ -388,14 +386,17 @@ test('/auto-review switches the reviewer at once and keeps the rest of the file'
     model: 'small',
     askTimeoutMs: 300_000,
   })
-  expect(session.menus.at(-1)).toContain('Unanswered questions: no after 5 minutes')
+  expect(shown).toMatch(/Reviewer +other\/small/)
+  expect(shown).toMatch(/→ Unanswered questions +no after 5 minutes/)
 })
 
-test('/auto-review offers the Codex reviewer Pi hides, and backing out changes nothing', async () => {
+test('the panel offers the Codex reviewer Pi hides, and backing out of the list changes nothing', async () => {
   const session = start([])
-  await session.command('Reviewer', 'openai-codex', undefined)
+  const shown = await session.panel(tab, enter)
 
-  expect(session.menus[2]).toEqual(['codex-auto-review ✓', 'gpt'])
+  expect(shown).toMatch(/→ openai-codex\/codex-auto-review +✓/)
+  expect(shown).toContain('openai-codex/gpt')
+  expect(await session.panel(tab, enter, escape)).toContain('Unanswered questions')
   expect(() => readFileSync(configPath())).toThrow()
 })
 
@@ -448,7 +449,7 @@ test('read only refuses file changes and asks about the rest', async () => {
 
 test("full access allows everything, and holds the permission system's auto-approve only while it lasts", async () => {
   const session = start([])
-  await session.permission('', 'Full access')
+  await session.panel(down, enter)
 
   expect(await session.ask('a')).toEqual({ kind: 'allow' })
   expect(session.dispatched).toEqual(['/permission-system:auto-approve on'])
@@ -457,20 +458,43 @@ test("full access allows everything, and holds the permission system's auto-appr
   expect(session.dispatched).toEqual(['/permission-system:auto-approve on', '/permission-system:auto-approve off'])
 })
 
-test('/permission marks the current mode, reaches the reviewer settings and saves the start mode', async () => {
+test('the panel starts at the current mode, and its pages turn both ways', async () => {
   const session = start([])
-  await session.permission('', 'New sessions', 'Accept edits', 'Reviewer', undefined, undefined)
+  await session.permission('edits')
+  const mode = await session.panel(tab, '\x1b[Z')
 
-  expect(session.menus[0]!.filter(option => option.endsWith('✓'))).toEqual([expect.stringContaining('Auto-review')])
-  expect(session.menus[1]).not.toContain('Full access')
+  expect(mode).toMatch(/→ Accept edits +✓/)
+  expect(mode.match(/✓/g)).toHaveLength(1)
+  expect(await session.panel('\x1b[Z')).toContain('New sessions start in')
+})
+
+test('the panel saves the mode new sessions start in, which is never full access', async () => {
+  const session = start([])
+  const shown = []
+  for (const _ of ['read-only', 'ask', 'edits', 'auto']) {
+    shown.push(/start in +(.+?) *$/m.exec(await session.panel(tab, tab, enter))![1])
+  }
+
+  expect(shown).toEqual(['Read only', 'Ask me', 'Accept edits', 'Auto-review'])
+  await session.panel(tab, tab, enter, enter, enter)
   expect(JSON.parse(readFileSync(configPath(), 'utf8'))).toEqual({ mode: 'edits' })
   expect(await start([]).ask('a')).toEqual({ kind: 'defer' })
+})
+
+test('the panel fits a narrow terminal', async () => {
+  const session = start([])
+  const closed = session.permission('')
+  const lines = (await session.screen(24))!.split('\n')
+  await session.press(escape)
+  await closed
+
+  expect(Math.max(...lines.map(visibleWidth))).toBeLessThanOrEqual(24)
 })
 
 test('/permission rules opens the rules of the permission system', async () => {
   const session = start([])
   await session.permission('rules')
-  await session.permission('', 'Rules')
+  await session.panel(tab, tab, down, enter)
 
   expect(session.dispatched).toEqual(['/permission-system:rules', '/permission-system:rules'])
 })
@@ -527,11 +551,11 @@ test.each(['Data Exfiltration', 'Untrusted Code Integration', 'User Boundary', '
 
 test('what the user refused a subagent never goes to the main model afterwards', async () => {
   const session = start([block, blockWithReason, block, blockWithReason])
-  await session.command('Subagent', 'Ask me')
+  await session.panel(tab, down, down, down, enter)
   const verdict = session.askFromSubagent(cleanup)
   await session.press('2', '\r')
   await verdict
-  await session.command('Subagent', 'Ask the main')
+  await session.panel(tab, down, down, down, enter)
   void session.askFromSubagent(cleanup)
 
   expect(await session.screen()).toContain('shutil')

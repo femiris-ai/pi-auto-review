@@ -1,5 +1,4 @@
 import type { Answer, Question } from './ask.ts'
-import type { CommandTarget } from './command.ts'
 import type { ReviewConfig } from './config.ts'
 import type { Mode } from './mode.ts'
 import type { ContextFile } from './policy.ts'
@@ -26,7 +25,6 @@ import { askUser } from './ask.ts'
 import { registerCommand } from './command.ts'
 import { extensionId, loadConfig } from './config.ts'
 import { decideByMode, modes } from './mode.ts'
-import { registerPermissionCommand } from './permission-command.ts'
 import { denialGuidance } from './policy.ts'
 import { approveToolName, createReferrals, forwardedAction } from './referral.ts'
 import { createReviewer } from './reviewer.ts'
@@ -306,7 +304,7 @@ export default function autoReview(pi: ExtensionAPI): void {
     return true
   }
 
-  const commandTarget: CommandTarget = {
+  registerCommand(pi, {
     config: () => session?.config,
     reload: () => {
       if (session !== undefined) {
@@ -314,10 +312,6 @@ export default function autoReview(pi: ExtensionAPI): void {
         session.review = makeReviewer(session.ctx, session.config, session.controller)
       }
     },
-  }
-  registerCommand(pi, commandTarget)
-  registerPermissionCommand(pi, {
-    ...commandTarget,
     mode: () => session?.mode ?? 'ask',
     setMode: mode => {
       if (session === undefined) {

@@ -1,6 +1,6 @@
 {
   "name": "pi-auto-review",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "Permission modes and automatic reviews for pi-permission-system",
   "keywords": [
