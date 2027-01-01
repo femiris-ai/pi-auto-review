@@ -38,18 +38,30 @@ type Surface = string | Record<string, unknown>
 
 const read = (path: string): string => (existsSync(path) ? readFileSync(path, 'utf8') : '')
 
-function permissionOf(path: string, text: string): Record<string, Surface> {
+interface Config {
+  permission?: Record<string, Surface>
+  shellTools?: Record<string, unknown>
+}
+
+function parseConfig(path: string, text: string): Config {
   if (text.trim() === '') {
     return {}
   }
   const errors: { error: number; offset: number; length: number }[] = []
-  const root = parse(text, errors, { allowTrailingComma: true }) as { permission?: Record<string, Surface> } | undefined
+  const root = parse(text, errors, { allowTrailingComma: true }) as Config | undefined
   const [first] = errors
   if (first !== undefined) {
     throw new Error(`${path} is not valid JSON (${printParseErrorCode(first.error)} at character ${first.offset})`)
   }
 
-  return root?.permission ?? {}
+  return root ?? {}
+}
+
+const permissionOf = (path: string, text: string): Record<string, Surface> => parseConfig(path, text).permission ?? {}
+
+/** Tools that run commands under another name, so the rules for commands hold for them instead of their own */
+export function shellTools(files: readonly RuleFile[]): string[] {
+  return files.flatMap(({ path }) => Object.keys(parseConfig(path, read(path)).shellTools ?? {}))
 }
 
 function actionOf(value: unknown): Action | undefined {
@@ -94,9 +106,12 @@ function covers(wide: string, narrow: string): boolean {
 
 /** The later rule that leaves `rule` without any effect */
 export function overriddenBy(rules: readonly Rule[], rule: Rule): Rule | undefined {
-  return rules
-    .slice(rules.indexOf(rule) + 1)
-    .find(later => later.surface === rule.surface && covers(later.pattern, rule.pattern))
+  return rules.slice(rules.indexOf(rule) + 1).find(
+    later =>
+      // The rule for everything only speaks where no other one does
+      (later.surface === rule.surface || (later.surface !== anything && covers(later.surface, rule.surface))) &&
+      covers(later.pattern, rule.pattern),
+  )
 }
 
 function edit(file: RuleFile, change: (permission: Record<string, Surface>, set: Setter) => void): void {
@@ -118,6 +133,15 @@ function edit(file: RuleFile, change: (permission: Record<string, Surface>, set:
 /** Sets one value in the file's text, so its comments and other settings stay; `before` places a new key */
 type Setter = (path: string[], value: unknown, before?: (keys: string[]) => number) => void
 
+/** The last match decides, so a new rule goes before the narrower ones it would otherwise undo */
+const beforeNarrower =
+  (added: string) =>
+  (keys: string[]): number => {
+    const narrower = keys.findIndex(key => (added === anything || key !== anything) && covers(added, key))
+
+    return narrower === -1 ? keys.length : narrower
+  }
+
 export function setRule(file: RuleFile, surface: string, pattern: string, action: Action): void {
   edit(file, (permission, set) => {
     const current = permission[surface]
@@ -126,19 +150,14 @@ export function setRule(file: RuleFile, surface: string, pattern: string, action
       return
     }
     if (current === undefined || (pattern === anything && typeof current === 'string')) {
-      set([surface], pattern === anything ? action : { [pattern]: action })
+      set([surface], pattern === anything ? action : { [pattern]: action }, beforeNarrower(surface))
 
       return
     }
     if (typeof current === 'string') {
       set([surface], { [anything]: current })
     }
-    // The last match decides, so a new rule goes before the narrower ones it would otherwise undo
-    set([surface, pattern], action, keys => {
-      const narrower = keys.findIndex(key => covers(pattern, key))
-
-      return narrower === -1 ? keys.length : narrower
-    })
+    set([surface, pattern], action, beforeNarrower(pattern))
   })
 }
 

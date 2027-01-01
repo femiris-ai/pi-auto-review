@@ -41,7 +41,10 @@ const github = { name: 'mcp__my_github', aliases: ['my-github'], description: 'C
 const pi = {
   getPendingNamespaces: () => [{ namespace: { name: 'mcp__slow', aliases: ['slow'] } }, { namespace: { name: 'lab' } }],
   getAllTools: () => [
-    { name: 'read', description: '' },
+    { name: 'read', description: '', sourceInfo: { source: 'builtin' } },
+    { name: 'todo', description: 'Keeps a list', sourceInfo: { source: 'npm:@juicesharp/rpiv-todo' } },
+    { name: 'lsp_rename', description: '', sourceInfo: { source: 'git:github.com/someone/pi-lsp' } },
+    { name: 'exec_command', description: '', sourceInfo: { source: 'npm:codex' } },
     { name: 'mcp__my_github__search', namespace: github, description: 'Finds \x1b[2Jcode\nand more' },
     { name: 'mcp__my_github__push', namespace: github, description: 'Pushes' },
     { name: 'mcp__my_github__old', namespace: github, description: '', exposure: 'hidden' },
@@ -177,8 +180,7 @@ test('the page says in plain words what each kind of action does', () => {
   expect(shown).toMatch(/→ Run commands +asks · 1 exception/)
   expect(shown).toMatch(/Read files +runs/)
   expect(shown).toMatch(/Protected files +none/)
-  expect(shown).toMatch(/my_tool +blocked/)
-  expect(shown).toMatch(/Everything else +asks/)
+  expect(shown).toMatch(/Use other tools +asks · 1 exception/)
   expect(shown).not.toContain('Outside: reading')
 })
 
@@ -234,6 +236,34 @@ test('MCP servers and their tools are picked from a list', () => {
   expect(page.titles()).toEqual(['Rules', 'Use MCP tools'])
 })
 
+test('other tools are picked from a list, each a rule of its own', () => {
+  write(0, '{"shellTools":{"exec_command":{}},"permission":{"*":"ask","bash":"ask"}}')
+  const page = open()
+  const tools = page.press(...mcp, down, down, enter, down, enter)
+
+  expect(tools).toMatch(/→ lsp_rename +pi-lsp/)
+  expect(tools).toMatch(/todo +@juicesharp\/rpiv-todo/)
+  // They have rows of their own, or go by the rules for commands
+  expect(tools).not.toMatch(/ read |exec_command|mcp__/)
+  expect(page.press(...'todo', enter, enter, enter)).toMatch(/→ todo +runs/)
+  page.press(down, enter, enter, enter, down, down, enter)
+  expect(permission(0)).toEqual({ '*': 'ask', bash: 'ask', todo: 'allow', lsp_rename: 'deny' })
+
+  // A wider one typed later goes before it
+  page.press(down, enter, up, enter, ...'lsp_*', enter, enter, enter)
+  expect(Object.keys(permission(0) as object)).toEqual(['*', 'bash', 'todo', 'lsp_*', 'lsp_rename'])
+  expect(page.press()).toMatch(/lsp_rename +blocked/)
+  expect(page.press(enter, up, enter)).not.toContain('lsp_*')
+  page.press(enter, down, enter)
+  expect(page.press(escape)).toMatch(/Use other tools +blocked · 2 exceptions/)
+})
+
+test('a tool with a row of its own cannot be added under other tools', () => {
+  const page = open()
+
+  expect(page.press(...mcp, down, down, enter, down, enter, up, enter, ...'bash', enter)).toContain('a place of its own')
+})
+
 test('a list can be searched, and a name that is not on it typed', () => {
   const page = open()
 
@@ -258,6 +288,13 @@ test('protected files offer no way to shut out every file, but one to take it ba
   expect(locked.press(...protectedFiles, enter)).toMatch(/→ Every file +blocked/)
   locked.press(enter, down, enter)
   expect(permission(0)).toEqual({ path: { '*.env': 'deny' } })
+})
+
+test('files outside the project say that only the user can answer', () => {
+  const page = open()
+
+  expect(page.press(...Array<string>(7).fill(down), enter)).toContain('The reviewer may not decide about these')
+  expect(page.press(escape, up, enter)).not.toContain('The reviewer may not')
 })
 
 test('a file that cannot be read is reported and left alone', () => {

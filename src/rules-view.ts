@@ -6,7 +6,7 @@ import type { PermissionCheckResult } from '@gotgenes/pi-permission-system'
 import { homedir } from 'node:os'
 import { Input, SettingsList, wrapTextWithAnsi } from '@earendil-works/pi-tui'
 import { current, listTheme } from './list.ts'
-import { anything, fileForNewRule, normally, overriddenBy, readRules, removeRule, setRule } from './rules.ts'
+import { anything, fileForNewRule, normally, overriddenBy, readRules, removeRule, setRule, shellTools } from './rules.ts'
 
 export interface RulesViewOptions {
   files: readonly RuleFile[]
@@ -31,13 +31,15 @@ interface Kind {
   surface: string
   label: string
   about: string
-  /** Asks for the pattern of an exception; without it there are none */
-  prompt?: string
+  /** Asks for the pattern of an exception */
+  prompt: string
   /**
-   * Does nothing at all until it has a rule, where other kinds follow "Everything else". One for everything would
+   * Does nothing at all until it has a rule, where the rest do what other tools normally do. One for everything would
    * shut every tool out of every file, so none is offered
    */
   guard?: true
+  /** The permission system takes only the user's own answer about these */
+  onlyUser?: true
 }
 
 const pathPrompt = 'Which files? src/* is everything below src, *.env any file ending in .env, and ~/ your home.'
@@ -60,6 +62,7 @@ const kinds: readonly Kind[] = [
     label: 'Outside the project',
     about: 'Files outside the project folder, by any tool or command. Checked on top of the rules above.',
     prompt: pathPrompt,
+    onlyUser: true,
   },
   {
     surface: 'path',
@@ -67,6 +70,7 @@ const kinds: readonly Kind[] = [
     about: 'Files to guard from every tool and command at once, such as *.env. Checked on top of the rules above.',
     prompt: pathPrompt,
     guard: true,
+    onlyUser: true,
   },
   {
     surface: 'mcp',
@@ -84,17 +88,21 @@ const kinds: readonly Kind[] = [
 
 /** Narrower versions of the kinds above, listed only once they have a rule */
 const directionalKinds: readonly Kind[] = [
-  { surface: 'external_directory_read', label: 'Outside: reading', about: 'Reading outside the project folder. Wins over "Outside the project".', prompt: pathPrompt },
-  { surface: 'external_directory_write', label: 'Outside: writing', about: 'Writing outside the project folder. Wins over "Outside the project".', prompt: pathPrompt },
-  { surface: 'path_read', label: 'Protected: reading', about: 'Files to guard from being read. Wins over "Protected files".', prompt: pathPrompt, guard: true },
-  { surface: 'path_write', label: 'Protected: writing', about: 'Files to guard from being written. Wins over "Protected files".', prompt: pathPrompt, guard: true },
+  { surface: 'external_directory_read', label: 'Outside: reading', about: 'Reading outside the project folder. Wins over "Outside the project".', prompt: pathPrompt, onlyUser: true },
+  { surface: 'external_directory_write', label: 'Outside: writing', about: 'Writing outside the project folder. Wins over "Outside the project".', prompt: pathPrompt, onlyUser: true },
+  { surface: 'path_read', label: 'Protected: reading', about: 'Files to guard from being read. Wins over "Protected files".', prompt: pathPrompt, guard: true, onlyUser: true },
+  { surface: 'path_write', label: 'Protected: writing', about: 'Files to guard from being written. Wins over "Protected files".', prompt: pathPrompt, guard: true, onlyUser: true },
 ]
 
-const everythingElse: Kind = {
+/** Its exceptions are surfaces of their own, named after the tool, where those of other kinds are patterns */
+const otherTools: Kind = {
   surface: anything,
-  label: 'Everything else',
-  about: 'All other tools, and whatever above has no rule of its own.',
+  label: 'Use other tools',
+  about: 'Tools of Pi and its extensions. What is normal here also holds above where nothing else is set.',
+  prompt: 'Which tool? Type its name. * stands for any text, as in lsp_*.',
 }
+
+const ownKinds = new Set([...kinds, ...directionalKinds, otherTools].map(({ surface }) => surface))
 
 const words: Record<Action, { word: string; choice: string; color: 'success' | 'warning' | 'error' }> = {
   allow: { word: 'runs', choice: 'Run it', color: 'success' },
@@ -105,7 +113,7 @@ const actions = Object.keys(words) as Action[]
 const places: Record<Scope, string> = { global: 'everywhere', project: 'this project' }
 
 const shortPath = (path: string): string => (path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path)
-const idOf = (file: RuleFile, pattern: string): string => JSON.stringify([file.path, pattern])
+const idOf = ({ file, surface, pattern }: Omit<Rule, 'action'>): string => JSON.stringify([file.path, surface, pattern])
 
 /** Colours the word for an action, and leaves what follows it grey */
 function paint(theme: Theme, text: string): string {
@@ -201,10 +209,10 @@ export class RulesView implements Component {
     return rules
   }
 
-  private explain(action: Action): string {
+  private explain(action: Action, { onlyUser }: Kind): string {
     return {
       allow: 'Runs without asking anyone.',
-      ask: this.options.asks,
+      ask: onlyUser ? 'Asks you every time, except in Full access. The reviewer may not decide about these.' : this.options.asks,
       deny: 'Never runs, in any mode, and the agent is told so.',
     }[action]
   }
@@ -243,24 +251,17 @@ export class RulesView implements Component {
   private kindList(screen: Screen): Component {
     const rules = this.rules()
     const used = new Set(rules.map(({ surface }) => surface))
-    const known = new Set([...kinds, ...directionalKinds, everythingElse].map(({ surface }) => surface))
-    const tools = [...used]
-      .filter(surface => !known.has(surface))
-      .map((surface): Kind => ({ surface, label: surface, about: 'The tool of this name.' }))
 
     return this.list(screen, [
-      ...[...kinds, ...directionalKinds.filter(({ surface }) => used.has(surface)), ...tools, everythingElse].map((kind): Row => {
-        return {
+      ...[...kinds, ...directionalKinds.filter(({ surface }) => used.has(surface)), otherTools].map(
+        (kind): Row => ({
           id: kind.surface,
           label: kind.label,
           value: this.summary(rules, kind),
           description: kind.about,
-          choose: () =>
-            kind.prompt === undefined
-              ? this.openNormally(kind.label, kind)
-              : this.open(kind.label, opened => this.ruleList(opened, kind)),
-        }
-      }),
+          choose: () => this.open(kind.label, opened => this.ruleList(opened, kind)),
+        }),
+      ),
       {
         id: 'try',
         label: 'Try a command…',
@@ -276,8 +277,10 @@ export class RulesView implements Component {
     ])
   }
 
-  private exceptions(rules: readonly Rule[], { surface }: Kind): Rule[] {
-    return rules.filter(rule => rule.surface === surface && rule.pattern !== anything)
+  private exceptions(rules: readonly Rule[], kind: Kind): Rule[] {
+    return rules.filter(({ surface, pattern }) =>
+      kind === otherTools ? !ownKinds.has(surface) && pattern === anything : surface === kind.surface && pattern !== anything,
+    )
   }
 
   private summary(rules: readonly Rule[], kind: Kind): string {
@@ -309,26 +312,27 @@ export class RulesView implements Component {
               value: words[action].word,
               description:
                 rule === undefined
-                  ? 'Has no rule of its own, so it follows "Everything else".'
-                  : `${this.explain(action)} Set in ${shortPath(rule.file.path)}.`,
+                  ? `${this.explain(action, kind)} Has no rule of its own, so it does what is normal for other tools.`
+                  : `${this.explain(action, kind)} Set in ${shortPath(rule.file.path)}.`,
               choose: () => this.openNormally(kind.guard ? 'Every file' : 'Normally', kind),
             },
           ]),
       ...exceptions.map((exception): Row => {
-        const { file, pattern } = exception
+        const { file, surface, pattern } = exception
+        const name = this.nameOf(exception)
         const winner = overriddenBy(rules, exception)
         const effect = winner === undefined ? words[exception.action].word : 'no effect'
 
         return {
-          id: idOf(file, pattern),
-          label: this.nameOf(kind, pattern),
+          id: idOf(exception),
+          label: name,
           value: showPlace ? `${effect} · ${places[file.scope]}` : effect,
           description:
             winner === undefined
-              ? `${this.explain(exception.action)} Set in ${shortPath(file.path)}.`
-              : `"${winner.pattern === anything ? (kind.guard ? 'Every file' : 'Normally') : this.nameOf(kind, winner.pattern)}", set in ${shortPath(winner.file.path)}, comes later and covers it.`,
+              ? `${this.explain(exception.action, kind)} Set in ${shortPath(file.path)}.`
+              : `"${kind !== otherTools && winner.pattern === anything ? (kind.guard ? 'Every file' : 'Normally') : this.nameOf(winner)}", set in ${shortPath(winner.file.path)}, comes later and covers it.`,
           choose: () =>
-            this.openActions(this.nameOf(kind, pattern), exception.action, next => setRule(file, kind.surface, pattern, next), {
+            this.openActions(kind, name, exception.action, next => setRule(file, surface, pattern, next), {
               label: `Remove this ${noun}`,
               description: kind.guard ? 'The other rules decide alone then.' : 'It goes by what is normal then, or by a wider exception.',
               choose: () => removeRule(exception),
@@ -348,6 +352,7 @@ export class RulesView implements Component {
     const rules = this.rules()
     const { rule } = normally(rules, kind.surface)
     this.openActions(
+      kind,
       title,
       rule?.action,
       action =>
@@ -355,8 +360,8 @@ export class RulesView implements Component {
       rule === undefined || kind.surface === anything
         ? undefined
         : {
-            label: kind.guard ? 'Remove this rule' : 'Like everything else',
-            description: kind.guard ? 'The other rules decide alone then.' : 'Removes the rule, so that it follows "Everything else".',
+            label: kind.guard ? 'Remove this rule' : 'Like other tools',
+            description: kind.guard ? 'The other rules decide alone then.' : 'Removes the rule, so that it does what is normal for other tools.',
             choose: () => removeRule(rule),
           },
     )
@@ -364,6 +369,7 @@ export class RulesView implements Component {
 
   /** Lists the three actions, and returns to `target`, or else to the list before, once one is written */
   private openActions(
+    kind: Kind,
     title: string,
     chosen: Action | undefined,
     choose: (action: Action) => void,
@@ -383,7 +389,7 @@ export class RulesView implements Component {
             id: action,
             label: words[action].choice,
             value: action === chosen ? current : '',
-            description: this.explain(action),
+            description: this.explain(action, kind),
             choose: () => apply(() => choose(action)),
           })),
           ...(removal === undefined ? [] : [{ ...removal, id: 'remove', choose: () => apply(removal.choose) }]),
@@ -393,7 +399,8 @@ export class RulesView implements Component {
   }
 
   /** What the user knows a pattern by, where it is that of a server, its tool or the like */
-  private nameOf({ surface }: Kind, pattern: string): string {
+  private nameOf({ surface, pattern: own }: Pick<Rule, 'surface' | 'pattern'>): string {
+    const pattern = ownKinds.has(surface) ? own : surface
     const names = this.options.names[surface] ?? []
 
     return names.flatMap(one => [one, ...(one.members ?? [])]).find(one => one.pattern === pattern)?.name ?? pattern
@@ -401,7 +408,7 @@ export class RulesView implements Component {
 
   /** Picks what the exception is about, then where it holds when there is a choice, then what to do */
   private addException(target: Screen, kind: Kind): void {
-    const names = this.options.names[kind.surface] ?? []
+    const names = this.namesFor(kind)
     const title = kind.guard ? 'New rule' : 'New exception'
     const typed = (): Component =>
       new PatternInput(this.options.theme, kind, () => this.back(), pattern => this.placeException(target, kind, pattern))
@@ -427,10 +434,21 @@ export class RulesView implements Component {
     )
   }
 
-  private nameRow(target: Screen, kind: Kind, { pattern, label, description, members }: KnownName): Row {
+  private namesFor(kind: Kind): readonly KnownName[] {
+    const names = this.options.names[kind.surface] ?? []
+    if (kind !== otherTools) {
+      return names
+    }
+    const elsewhere = new Set(ownKinds)
+    this.attempt(() => shellTools(this.options.files).forEach(name => elsewhere.add(name)))
+
+    return names.filter(({ pattern }) => !elsewhere.has(pattern))
+  }
+
+  private nameRow(target: Screen, kind: Kind, { pattern, label, description, origin = '', members }: KnownName): Row {
     const choose = (): void => this.placeException(target, kind, pattern)
     if (members === undefined) {
-      return { id: pattern, label, description, choose }
+      return { id: pattern, label, value: origin, description, choose }
     }
 
     return {
@@ -452,17 +470,19 @@ export class RulesView implements Component {
     }
   }
 
-  private placeException(target: Screen, kind: Kind, pattern: string): void {
-    const name = this.nameOf(kind, pattern)
+  private placeException(target: Screen, kind: Kind, picked: string): void {
+    const [surface, pattern] = kind === otherTools ? [picked, anything] : [kind.surface, picked]
+    const name = this.nameOf({ surface, pattern })
     const openActions = (title: string, scope: Scope): void =>
       this.openActions(
+        kind,
         title,
         undefined,
         action => {
           const { files } = this.options
-          const file = fileForNewRule(files, readRules(files), scope, kind.surface, pattern)
-          setRule(file, kind.surface, pattern, action)
-          target.selected = idOf(file, pattern)
+          const file = fileForNewRule(files, readRules(files), scope, surface, pattern)
+          setRule(file, surface, pattern, action)
+          target.selected = idOf({ file, surface, pattern })
         },
         undefined,
         target,
@@ -562,6 +582,10 @@ class PatternInput extends TypedScreen {
       return this.kind.guard
         ? 'That is every file there is, and would shut every tool out of all of them.'
         : 'That is everything, which "Normally" decides.'
+    }
+
+    if (this.kind === otherTools && (ownKinds.has(pattern) || pattern.startsWith('mcp__'))) {
+      return 'That has a place of its own in the list of rules.'
     }
 
     return this.kind.surface === 'bash' && /&&|[;|]/.test(pattern)

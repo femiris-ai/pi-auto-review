@@ -33,13 +33,14 @@ Hosts without Pi's terminal UI get a plain list of the modes; the other settings
 
 The Rules page lists each kind of action with what normally happens to it, such as `Run commands  asks · 2 exceptions`. Open one to change that, or to add, change and remove exceptions such as `git push *`. A change is saved at once and holds from the next action on.
 
-- MCP servers, their tools and skills are picked from a searchable list. A rule for a whole server gives way to one for a single tool. Servers that are off are not listed, but their names can be typed.
+- MCP servers, their tools, skills and the tools of other extensions are picked from a searchable list. A rule for a whole server gives way to one for a single tool. Servers that are off are not listed, but their names can be typed.
 - **Protected files** guards files from every tool and command, such as `*.env`. It only takes the files you name, since a rule for all of them would leave the agent unable to open anything.
 - **Try a command** says what the rules do with a command, and which one decides, without running it.
 - A new exception holds everywhere or only in this project, which Pi has to trust. It is placed so that narrower exceptions keep winning over wider ones. One that a later rule makes useless says `no effect`, and why.
 - Changes go to the file a rule is already in. New ones go to pi-permission-system's global config, or to the project's `config.local.json`, which is not meant to be committed. Comments and other settings in them stay.
 - **Allowed for now** opens pi-permission-system's own list, where what you allowed for the session can be taken back.
-- Rules in agent files are not shown, and a tool of another extension is listed once the config names it.
+- Files outside the project and protected files always ask you, whatever the reviewer says, since pi-permission-system takes no one else's answer about them. Its own prompt asks then, with a line above it that says why.
+- Rules in agent files are not shown.
 
 ## Auto-review
 

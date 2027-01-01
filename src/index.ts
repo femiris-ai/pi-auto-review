@@ -58,8 +58,22 @@ interface HandedOver {
 /** The permission system lets no reviewer approve these, so only its own prompt can */
 function needsHostPrompt({ accessIntent, surface }: PromptPermissionDetails): boolean {
   const gate = accessIntent?.surface ?? surface
+  // A command's word that only looks like a path outside the project
+  if (accessIntent?.delegationLicense !== undefined && accessIntent.selfProtection === undefined) {
+    return false
+  }
 
   return accessIntent?.selfProtection !== undefined || !gate || /^(?:path|external_directory)(?:_read|_write)?$/.test(gate)
+}
+
+/** Above the permission system's prompt for something the reviewer had no objection to */
+function clearedNotice({ accessIntent }: PromptPermissionDetails): string[] {
+  return [
+    '✓ The reviewer sees no problem, but only you can approve this.',
+    accessIntent?.selfProtection === undefined
+      ? 'It touches files outside the project, or protected ones. What happens to those is set in /permission rules.'
+      : 'It touches what controls permissions, which always asks you.',
+  ]
 }
 
 function describeInput(input: unknown): string {
@@ -199,6 +213,12 @@ export default function autoReview(pi: ExtensionAPI): void {
       }
     }
 
+    if (result.kind === 'allow' && current.ctx.hasUI && needsHostPrompt(details)) {
+      record('ask')
+      handedOver.set(details.requestId, { details, notice: clearedNotice(details) })
+
+      return { kind: 'defer' }
+    }
     if (result.kind === 'allow') {
       record('allow')
 

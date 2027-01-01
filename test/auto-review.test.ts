@@ -96,7 +96,7 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
   let approve: ((id: string) => Promise<unknown>) | undefined
 
   autoReview({
-    getAllTools: () => (subagents ? [{ name: 'contact_supervisor' }] : []),
+    getAllTools: () => (subagents ? [{ name: 'contact_supervisor', sourceInfo: { source: 'npm:pi-subagents' } }] : []),
     sendMessage: (message: { content: string }) => messages.push(message.content),
     registerTool: (tool: { execute: (callId: string, params: unknown) => Promise<unknown> }) => {
       approve = id => tool.execute('', { id })
@@ -367,6 +367,19 @@ test('a path ask, which no reviewer may approve, goes to the permission prompt a
 
   expect(await session.ask('a', 'external_directory_write')).toEqual({ kind: 'defer' })
   expect(await session.screen()).toBeUndefined()
+})
+
+test('a path ask the reviewer cleared says why it still asks, and a refusal reaches the next review', async () => {
+  const session = start([allow, allow])
+
+  expect(await session.ask('a', 'external_directory')).toEqual({ kind: 'defer' })
+  session.prompted('a')
+  expect(session.widget()![0]).toContain('only you can approve this')
+  session.decided('a', 'user_denied')
+  expect(session.widget()).toBeUndefined()
+  session.branch.push(bashResult('a', true), bashCall('b', 'ls'))
+  await session.ask('b')
+  expect(session.prompts.at(-1)).toContain('{\\"user_decision\\":\\"denied\\"')
 })
 
 test('a review that fails asks too, and says so', async () => {

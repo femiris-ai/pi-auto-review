@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ToolInfo } from '@earendil-works/pi-coding-agent'
+import { anything } from './rules.ts'
 import { plain } from './text.ts'
 
 /** Something a rule can be about, so that nobody has to type its name */
@@ -8,6 +9,8 @@ export interface KnownName {
   name: string
   label: string
   description: string
+  /** The extension it comes from */
+  origin?: string
   /** What can be picked one by one instead */
   members?: KnownName[]
 }
@@ -62,7 +65,23 @@ function skills(pi: ExtensionAPI): KnownName[] {
     })
 }
 
-/** By the surface their rules are written under */
+/** Tools no other kind of rule covers, by Pi or its extensions */
+function otherTools(pi: ExtensionAPI): KnownName[] {
+  return pi
+    .getAllTools()
+    .filter(({ name, exposure }) => exposure !== 'hidden' && !name.startsWith(mcpPrefix))
+    .map(({ name, description, sourceInfo }) => ({
+      pattern: name,
+      name,
+      label: name,
+      description: firstLine(description),
+      // npm:pi-subagents, git:github.com/someone/pi-trans
+      origin: sourceInfo.source.replace(/^npm:|^git:.*\//, ''),
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label))
+}
+
+/** By the surface their rules are written under, with the other tools under that for everything else */
 export function knownNames(pi: ExtensionAPI): Record<string, KnownName[]> {
-  return { mcp: mcpServers(pi), skill: skills(pi) }
+  return { mcp: mcpServers(pi), skill: skills(pi), [anything]: otherTools(pi) }
 }
