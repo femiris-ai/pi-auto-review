@@ -28,6 +28,8 @@ export interface ReviewConfig {
   askTimeoutMs?: number | undefined
   /** Who decides a subagent's block, where the rule allows the main model to */
   subagentBlocks: 'main-model' | 'user'
+  /** Whether the status line counts what the reviews came to */
+  showCounts: boolean
   autoMode: Record<RuleListName, string[]>
 }
 
@@ -39,6 +41,7 @@ export const defaultConfig: ReviewConfig = {
   timeoutMs: 90_000,
   maxRetries: 2,
   subagentBlocks: 'main-model',
+  showCounts: true,
   autoMode: {
     environment: [defaultsEntry],
     allow: [defaultsEntry],

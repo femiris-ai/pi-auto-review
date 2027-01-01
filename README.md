@@ -17,12 +17,13 @@ A mode decides only what your rules leave on `ask`: `allow` and `deny` rules hol
 `/permission` alone opens a panel with three pages, which Tab turns:
 
 - **Mode** picks the mode of this session.
-- **Auto-review** changes the reviewer model, its reasoning, how long questions wait and who decides for subagents.
+- **Auto-review** changes the reviewer model, its reasoning, how long questions wait, who decides for subagents, and whether the status line counts the results.
 - **More** picks the mode new sessions start in, and opens the rules in effect (also `/permission rules`).
 
 Hosts without Pi's terminal UI get a plain list of the modes; the other settings are in the [config file](#configuration).
 
 - pi-permission-system's own commands stay out of the slash menu, where they would crowd out `/permission`. They still work, and typing `/permission-` lists them.
+- The status line names the mode in a colour: red for Full access, yellow for Accept edits, green for Auto-review, blue for Read only and grey for Ask me. Your theme sets the exact shades. pi-zentui recolours other extensions' statuses unless its settings show this one in its original colours.
 - A mode lasts until the session ends or reloads. New sessions cannot start in Full access.
 - Accept edits still asks about `.git`, `.pi` and Pi's agent directory, where an edit could run code or loosen permissions.
 - Full access turns on pi-permission-system's own auto-approve while it lasts. An agent's change to pi-permission-system's policy files still asks you.
@@ -67,6 +68,7 @@ The settings of the `/permission` panel live in `extensions/pi-auto-review/confi
 | `maxRetries` | `2`                 | Retries after a transient error or a bad reply   |
 | `askTimeoutMs` | none              | How long a question waits before it counts as a no |
 | `subagentBlocks` | `main-model`    | Who decides a subagent's block: `main-model` or `user` |
+| `showCounts` | `true`              | Whether the status line counts what the reviews came to |
 | `autoMode`   | built-in rules      | `environment`, `allow`, `soft_deny`, `hard_deny` |
 
 Each `autoMode` list replaces the built-in rules unless it contains `"$defaults"`:

@@ -133,6 +133,15 @@ export class PermissionPanel implements Component {
             value: subagentDeciders[config.subagentBlocks === 'user' ? 1 : 0]!.label,
             choices: subagentDeciders.map(({ label, value }) => ({ label, choose: () => save({ subagentBlocks: value }) })),
           },
+          {
+            label: 'Counts',
+            description: 'Whether the status line says how many actions were allowed, asked about, referred and denied.',
+            value: config.showCounts ? 'shown' : 'hidden',
+            choices: [
+              { label: 'shown', choose: () => save({ showCounts: true }) },
+              { label: 'hidden', choose: () => save({ showCounts: false }) },
+            ],
+          },
         ]
       }
       case 'More':

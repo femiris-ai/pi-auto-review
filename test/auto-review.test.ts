@@ -76,7 +76,7 @@ const keys: Record<string, string> = { 'tui.select.pageDown': 'd', 'tui.select.c
 const theme = { fg: (_: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text }
 
 /** The extension in a session whose reviewer answers with `replies` in turn */
-function start(replies: string[], { hasUI = true, subagents = true, note = undefined as string | undefined } = {}) {
+function start(replies: string[], { hasUI = true, subagents = true, note = undefined as string | undefined, late = false } = {}) {
   const sessionId = root
   const branch: SessionEntry[] = [entry('user', { role: 'user', content: 'rebuild it' }), bashCall('a', 'rm -rf build')]
   const prompts: string[] = []
@@ -87,6 +87,7 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
   const channels = new Map<string, (data: unknown) => void>()
   let widget: string[] | undefined
+  let status: string | undefined
   let dialog: Component | undefined
   let authorize: Parameters<PermissionsService['registerAuthorizer']>[1] | undefined
 
@@ -107,7 +108,7 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
     on: (name: string, handler: () => void) => handlers.set(name, handler),
     events: { on: (name: string, handler: () => void) => channels.set(name, handler), emit: () => {} },
   } as never)
-  publishPermissionsService(sessionId, {
+  const service = {
     registerAuthorizer: (_name: string, link: typeof authorize) => {
       authorize = link
 
@@ -115,7 +116,11 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
         authorize = undefined
       }
     },
-  } as never)
+  }
+  const announce = () => {
+    publishPermissionsService(sessionId, service as never)
+    channels.get(PERMISSIONS_READY_CHANNEL)!({ sessionId, adjudicatesLocally: true })
+  }
   const ctx = {
     hasUI,
     cwd: root,
@@ -132,7 +137,10 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
             resolve(choice)
           })
         }),
-      setStatus: () => {},
+      theme: { fg: (color: string, text: string) => `<${color}>${text}` },
+      setStatus: (_key: string, text: string | undefined) => {
+        status = text
+      },
       addAutocompleteProvider: () => {},
       setWidget: (_key: string, lines: string[] | undefined) => {
         widget = lines
@@ -154,8 +162,10 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
       },
     },
   }
+  if (!late) {
+    publishPermissionsService(sessionId, service as never)
+  }
   handlers.get('session_start')!({}, ctx)
-  channels.get(PERMISSIONS_READY_CHANNEL)!({ sessionId, adjudicatesLocally: true })
 
   return {
     branch,
@@ -214,6 +224,8 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
         { review: () => {}, debug: () => {} } as never,
       ),
     widget: () => widget,
+    status: () => status,
+    announce,
     /** The dialog on screen, once the review behind it is through */
     screen: async (width = 80) => {
       await Bun.sleep(5)
@@ -515,6 +527,30 @@ test("the slash menu shows pi-permission-system's commands only to someone typin
   expect(await offered('/perm')).toEqual(['permission'])
   expect(await offered('/rules')).toBeUndefined()
   expect(await offered('/permission-')).toEqual(['permission-system:rules', 'permission-system:settings'])
+})
+
+test('a permission system that loads later is joined when it announces itself', () => {
+  const session = start([], { late: true })
+
+  expect(session.status()).toBeUndefined()
+  expect(session.registered()).toBe(false)
+  session.announce()
+  session.announce()
+  expect(session.registered()).toBe(true)
+  expect(session.status()).toBe('<success>● Auto-review')
+})
+
+test('the status line colours the mode, and its counts can be switched off', async () => {
+  const session = start([allow])
+  await session.ask('a')
+
+  expect(session.status()).toBe('<success>● Auto-review<muted> · 1 allowed')
+  await session.panel(tab, down, down, down, down, enter)
+  expect(session.status()).toBe('<success>● Auto-review')
+  await session.permission('full')
+  expect(session.status()).toBe('<error>● Full access')
+  await session.permission('ask')
+  expect(session.status()).toBe('<muted>● Ask me')
 })
 
 test('an unknown mode changes nothing', async () => {

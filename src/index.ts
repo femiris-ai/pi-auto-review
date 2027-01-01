@@ -4,7 +4,7 @@ import type { Mode } from './mode.ts'
 import type { ContextFile } from './policy.ts'
 import type { Review, Reviewer } from './reviewer.ts'
 import type { UserDecision } from './transcript.ts'
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, ExtensionContext, ThemeColor } from '@earendil-works/pi-coding-agent'
 import type {
   AuthorizerLog,
   AuthorizerVerdict,
@@ -109,15 +109,20 @@ export default function autoReview(pi: ExtensionAPI): void {
   let shownRequestId: string | undefined
 
   function renderStatus(): void {
-    if (session !== undefined && session.mode !== 'auto') {
-      session.ctx.ui.setStatus(extensionId, `permissions: ${modes[session.mode].label.toLowerCase()}`)
-
+    if (session === undefined) {
       return
     }
+    const { config, ctx, mode } = session
+    // Other hosts would show the escape sequences
+    const paint = (color: ThemeColor, text: string): string => (ctx.mode === 'tui' ? ctx.ui.theme.fg(color, text) : text)
     const counts = (Object.keys(tallyLabels) as Outcome[]).flatMap(outcome =>
-      tally[outcome] > 0 ? [`${tally[outcome]} ${tallyLabels[outcome]}`] : [],
+      tally[outcome] > 0 ? [` · ${tally[outcome]} ${tallyLabels[outcome]}`] : [],
     )
-    session?.ctx.ui.setStatus(extensionId, [authorizerName, ...counts].join(' · '))
+    const counted = mode === 'auto' && config.showCounts && counts.length > 0
+    ctx.ui.setStatus(
+      extensionId,
+      paint(modes[mode].color, `● ${modes[mode].label}`) + (counted ? paint('muted', counts.join('')) : ''),
+    )
   }
 
   function showNotice(requestId: string | undefined): void {
@@ -274,6 +279,21 @@ export default function autoReview(pi: ExtensionAPI): void {
     referrals.clear()
   }
 
+  /** Joins the permission system's chain, once it has published its service for this session */
+  function connect(): void {
+    const current = session
+    if (current === undefined || current.dispose !== undefined) {
+      return
+    }
+    current.dispose = getPermissionsService(current.ctx.sessionManager.getSessionId())?.registerAuthorizer(
+      authorizerName,
+      (details, _query, log) => authorize(current, details, log),
+    )
+    if (current.dispose !== undefined) {
+      renderStatus()
+    }
+  }
+
   pi.on('session_start', (_event, ctx) => {
     endSession()
     tally = { allow: 0, ask: 0, refer: 0, deny: 0 }
@@ -293,6 +313,8 @@ export default function autoReview(pi: ExtensionAPI): void {
     }
     const controller = new AbortController()
     session = { ctx, config, review: makeReviewer(ctx, config, controller), controller, mode: config.mode }
+    // When the permission system loads first, its next announcement only comes with the first prompt
+    connect()
   })
 
   /** Extension commands run at once, even while the agent works */
@@ -312,6 +334,7 @@ export default function autoReview(pi: ExtensionAPI): void {
       if (session !== undefined) {
         session.config = loadConfig()
         session.review = makeReviewer(session.ctx, session.config, session.controller)
+        renderStatus()
       }
     },
     mode: () => session?.mode ?? 'ask',
@@ -330,24 +353,11 @@ export default function autoReview(pi: ExtensionAPI): void {
     run,
   })
 
-  // Fires after every `session_start` and before any ask, and may repeat
+  // Fires before any ask, and may repeat
   pi.events.on(PERMISSIONS_READY_CHANNEL, data => {
-    const { sessionId } = data as PermissionsReadyEvent
-    const current = session
     // A subagent in this process announces its own session
-    if (
-      current === undefined ||
-      current.dispose !== undefined ||
-      sessionId === null ||
-      sessionId !== current.ctx.sessionManager.getSessionId()
-    ) {
-      return
-    }
-    current.dispose = getPermissionsService(sessionId)?.registerAuthorizer(authorizerName, (details, _query, log) =>
-      authorize(current, details, log),
-    )
-    if (current.dispose !== undefined) {
-      renderStatus()
+    if ((data as PermissionsReadyEvent).sessionId === session?.ctx.sessionManager.getSessionId()) {
+      connect()
     }
   })
 
