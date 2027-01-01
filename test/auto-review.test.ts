@@ -6,13 +6,14 @@ import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { visibleWidth } from '@earendil-works/pi-tui'
+import { CombinedAutocompleteProvider, visibleWidth } from '@earendil-works/pi-tui'
 import {
   PERMISSIONS_DECISION_CHANNEL,
   PERMISSIONS_READY_CHANNEL,
   PERMISSIONS_UI_PROMPT_CHANNEL,
   publishPermissionsService,
 } from '@gotgenes/pi-permission-system'
+import { hidePermissionSystemCommands } from '../src/autocomplete.ts'
 import { configPath } from '../src/config.ts'
 import autoReview from '../src/index.ts'
 
@@ -132,6 +133,7 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
           })
         }),
       setStatus: () => {},
+      addAutocompleteProvider: () => {},
       setWidget: (_key: string, lines: string[] | undefined) => {
         widget = lines
       },
@@ -497,6 +499,22 @@ test('/permission rules opens the rules of the permission system', async () => {
   await session.panel(tab, tab, down, enter)
 
   expect(session.dispatched).toEqual(['/permission-system:rules', '/permission-system:rules'])
+})
+
+test("the slash menu shows pi-permission-system's commands only to someone typing for them", async () => {
+  const names = ['permission-system:rules', 'permission-system:settings', 'permission', 'compact']
+  const provider = hidePermissionSystemCommands(
+    new CombinedAutocompleteProvider(names.map(name => ({ name })), root),
+  )
+  const offered = async (text: string) =>
+    (await provider.getSuggestions([text], 0, text.length, { signal: new AbortController().signal }))?.items.map(
+      ({ value }) => value,
+    )
+
+  expect(await offered('/')).toEqual(['permission', 'compact'])
+  expect(await offered('/perm')).toEqual(['permission'])
+  expect(await offered('/rules')).toBeUndefined()
+  expect(await offered('/permission-')).toEqual(['permission-system:rules', 'permission-system:settings'])
 })
 
 test('an unknown mode changes nothing', async () => {

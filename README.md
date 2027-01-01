@@ -22,6 +22,7 @@ A mode decides only what your rules leave on `ask`: `allow` and `deny` rules hol
 
 Hosts without Pi's terminal UI get a plain list of the modes; the other settings are in the [config file](#configuration).
 
+- pi-permission-system's own commands stay out of the slash menu, where they would crowd out `/permission`. They still work, and typing `/permission-` lists them.
 - A mode lasts until the session ends or reloads. New sessions cannot start in Full access.
 - Accept edits still asks about `.git`, `.pi` and Pi's agent directory, where an edit could run code or loosen permissions.
 - Full access turns on pi-permission-system's own auto-approve while it lasts. An agent's change to pi-permission-system's policy files still asks you.

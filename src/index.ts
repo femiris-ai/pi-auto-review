@@ -22,6 +22,7 @@ import {
   PERMISSIONS_UI_PROMPT_CHANNEL,
 } from '@gotgenes/pi-permission-system'
 import { askUser } from './ask.ts'
+import { hidePermissionSystemCommands } from './autocomplete.ts'
 import { registerCommand } from './command.ts'
 import { extensionId, loadConfig } from './config.ts'
 import { decideByMode, modes } from './mode.ts'
@@ -288,6 +289,7 @@ export default function autoReview(pi: ExtensionAPI): void {
     // Subagents run without a UI, and have nobody of their own to approve for
     if (ctx.hasUI) {
       referrals.registerTool()
+      ctx.ui.addAutocompleteProvider(hidePermissionSystemCommands)
     }
     const controller = new AbortController()
     session = { ctx, config, review: makeReviewer(ctx, config, controller), controller, mode: config.mode }

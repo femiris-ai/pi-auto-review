@@ -51,7 +51,7 @@ async function openPanel(ctx: ExtensionContext, target: CommandTarget): Promise<
 
 export function registerCommand(pi: ExtensionAPI, target: CommandTarget): void {
   pi.registerCommand('permission', {
-    description: `[${words.join('|')}] Choose what the agent may do without asking`,
+    description: 'Choose what the agent may do without asking',
     getArgumentCompletions: prefix => {
       const matches = words.filter(word => word.startsWith(prefix.trim()))
 
