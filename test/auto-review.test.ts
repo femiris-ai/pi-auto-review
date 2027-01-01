@@ -71,12 +71,12 @@ function reply(text: string): Partial<AssistantMessage> {
     : { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop', usage }
 }
 
-const [down, tab, enter, escape] = ['\x1b[B', '\t', '\r', '\x1b']
+const [up, down, tab, enter, escape] = ['\x1b[A', '\x1b[B', '\t', '\r', '\x1b']
 const keys: Record<string, string> = { 'tui.select.pageDown': 'd', 'tui.select.confirm': '\r', 'tui.select.cancel': '\x1b', 'tui.select.down': 'j', 'tui.select.up': 'k' }
 const theme = { fg: (_: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text }
 
 /** The extension in a session whose reviewer answers with `replies` in turn */
-function start(replies: string[], { hasUI = true, subagents = true, note = undefined as string | undefined, late = false } = {}) {
+function start(replies: string[], { hasUI = true, subagents = true, note = undefined as string | undefined, late = false, trusted = false } = {}) {
   const sessionId = root
   const branch: SessionEntry[] = [entry('user', { role: 'user', content: 'rebuild it' }), bashCall('a', 'rm -rf build')]
   const prompts: string[] = []
@@ -88,6 +88,7 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
   const channels = new Map<string, (data: unknown) => void>()
   let widget: string[] | undefined
   let status: string | undefined
+  let cleared = 0
   let dialog: Component | undefined
   let authorize: Parameters<PermissionsService['registerAuthorizer']>[1] | undefined
 
@@ -109,6 +110,12 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
     events: { on: (name: string, handler: () => void) => channels.set(name, handler), emit: () => {} },
   } as never)
   const service = {
+    checkPermission: (_surface: string, command: string) => ({
+      state: 'deny',
+      command,
+      matchedPattern: 'rm *',
+      origin: { layer: 'config' },
+    }),
     registerAuthorizer: (_name: string, link: typeof authorize) => {
       authorize = link
 
@@ -124,6 +131,7 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
   const ctx = {
     hasUI,
     cwd: root,
+    isProjectTrusted: () => trusted,
     mode: 'tui',
     signal: undefined,
     ui: {
@@ -132,14 +140,18 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
       custom: (factory: (...args: unknown[]) => Component) =>
         new Promise(resolve => {
           const matches = (data: string, key: string) => keys[key] === data
-          dialog = factory({ requestRender: () => {} }, theme, { matches }, (choice: unknown) => {
+          dialog = factory({ requestRender: () => {}, terminal: { rows: 50 } }, theme, { matches }, (choice: unknown) => {
             dialog = undefined
             resolve(choice)
           })
         }),
       theme: { fg: (color: string, text: string) => `<${color}>${text}` },
-      setStatus: (_key: string, text: string | undefined) => {
-        status = text
+      setStatus: (key: string, text: string | undefined) => {
+        if (key === 'pi-permission-system') {
+          cleared += 1
+        } else {
+          status = text
+        }
       },
       addAutocompleteProvider: () => {},
       setWidget: (_key: string, lines: string[] | undefined) => {
@@ -225,6 +237,8 @@ function start(replies: string[], { hasUI = true, subagents = true, note = undef
       ),
     widget: () => widget,
     status: () => status,
+    /** How often the permission system's own status was taken down */
+    cleared: () => cleared,
     announce,
     /** The dialog on screen, once the review behind it is through */
     screen: async (width = 80) => {
@@ -390,7 +404,7 @@ test('the panel switches the reviewer at once and keeps the rest of the file', a
   mkdirSync(dirname(configPath()), { recursive: true })
   writeFileSync(configPath(), '{"maxRetries":5}')
   const session = start([allow])
-  const shown = await session.panel(tab, enter, ...'small', enter, down, down, enter, enter)
+  const shown = await session.panel(tab, tab, enter, ...'small', enter, down, down, enter, enter)
   await session.ask('a')
 
   expect(session.models).toEqual(['other/small'])
@@ -406,11 +420,11 @@ test('the panel switches the reviewer at once and keeps the rest of the file', a
 
 test('the panel offers the Codex reviewer Pi hides, and backing out of the list changes nothing', async () => {
   const session = start([])
-  const shown = await session.panel(tab, enter)
+  const shown = await session.panel(tab, tab, enter)
 
   expect(shown).toMatch(/→ openai-codex\/codex-auto-review +✓/)
   expect(shown).toContain('openai-codex/gpt')
-  expect(await session.panel(tab, enter, escape)).toContain('Unanswered questions')
+  expect(await session.panel(tab, tab, enter, escape)).toContain('Unanswered questions')
   expect(() => readFileSync(configPath())).toThrow()
 })
 
@@ -479,18 +493,18 @@ test('the panel starts at the current mode, and its pages turn both ways', async
 
   expect(mode).toMatch(/→ Accept edits +✓/)
   expect(mode.match(/✓/g)).toHaveLength(1)
-  expect(await session.panel('\x1b[Z')).toContain('New sessions start in')
+  expect(await session.panel('\x1b[Z')).toContain('Unanswered questions')
 })
 
 test('the panel saves the mode new sessions start in, which is never full access', async () => {
   const session = start([])
   const shown = []
   for (const _ of ['read-only', 'ask', 'edits', 'auto']) {
-    shown.push(/start in +(.+?) *$/m.exec(await session.panel(tab, tab, enter))![1])
+    shown.push(/start in +(.+?) *$/m.exec(await session.panel(down, down, enter))![1])
   }
 
   expect(shown).toEqual(['Read only', 'Ask me', 'Accept edits', 'Auto-review'])
-  await session.panel(tab, tab, enter, enter, enter)
+  await session.panel(down, down, enter, enter, enter)
   expect(JSON.parse(readFileSync(configPath(), 'utf8'))).toEqual({ mode: 'edits' })
   expect(await start([]).ask('a')).toEqual({ kind: 'defer' })
 })
@@ -505,12 +519,26 @@ test('the panel fits a narrow terminal', async () => {
   expect(Math.max(...lines.map(visibleWidth))).toBeLessThanOrEqual(24)
 })
 
-test('/permission rules opens the rules of the permission system', async () => {
+test('the rules page leads to what was allowed for this session, in the list of the permission system', async () => {
   const session = start([])
-  await session.permission('rules')
-  await session.panel(tab, tab, down, enter)
+  const shown = await session.panel(tab, up, up)
+  await session.panel(tab, up, enter)
 
-  expect(session.dispatched).toEqual(['/permission-system:rules', '/permission-system:rules'])
+  expect(shown).toContain('Try a command')
+  expect(session.dispatched).toEqual(['/permission-system:rules'])
+})
+
+test('/permission rules opens the rules page, where a command can be tried', async () => {
+  const session = start([])
+  const closed = session.permission('rules')
+  await session.press(up, up, enter, ...'rm x; ls')
+  const screen = (await session.screen())!
+  await session.press(escape, escape)
+  await closed
+
+  expect(screen).toContain('Rules > Try a command')
+  expect(screen).toContain('blocked — by the exception "rm *"')
+  expect(screen).toContain('Until your first message')
 })
 
 test("the slash menu shows pi-permission-system's commands only to someone typing for them", async () => {
@@ -545,10 +573,11 @@ test('the status line colours the mode, and its counts can be switched off', asy
   await session.ask('a')
 
   expect(session.status()).toBe('<success>● Auto-review<muted> · 1 allowed')
-  await session.panel(tab, down, down, down, down, enter)
+  await session.panel(tab, tab, down, down, down, down, enter)
   expect(session.status()).toBe('<success>● Auto-review')
   await session.permission('full')
   expect(session.status()).toBe('<error>● Full access')
+  expect(session.cleared()).toBe(1)
   await session.permission('ask')
   expect(session.status()).toBe('<muted>● Ask me')
 })
@@ -605,11 +634,11 @@ test.each(['Data Exfiltration', 'Untrusted Code Integration', 'User Boundary', '
 
 test('what the user refused a subagent never goes to the main model afterwards', async () => {
   const session = start([block, blockWithReason, block, blockWithReason])
-  await session.panel(tab, down, down, down, enter)
+  await session.panel(tab, tab, down, down, down, enter)
   const verdict = session.askFromSubagent(cleanup)
   await session.press('2', '\r')
   await verdict
-  await session.panel(tab, down, down, down, enter)
+  await session.panel(tab, tab, down, down, down, enter)
   void session.askFromSubagent(cleanup)
 
   expect(await session.screen()).toContain('shutil')

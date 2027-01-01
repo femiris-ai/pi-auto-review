@@ -1,24 +1,29 @@
 import type { ReviewConfig } from './config.ts'
 import type { Mode } from './mode.ts'
+import type { RulesViewOptions } from './rules-view.ts'
 import type { ModelRegistry, Theme } from '@earendil-works/pi-coding-agent'
-import type { Component, SettingItem, SettingsListTheme } from '@earendil-works/pi-tui'
+import type { Component, SettingItem } from '@earendil-works/pi-tui'
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai'
 import { Key, matchesKey, SettingsList, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui'
 import { codexAutoReviewModel, codexProvider } from './config.ts'
+import { current, listTheme } from './list.ts'
 import { modeNames, modes, startModes } from './mode.ts'
 import { resolveReviewModel } from './model-call.ts'
+import { RulesView } from './rules-view.ts'
 
-const pages = ['Mode', 'Auto-review', 'More'] as const
-type Page = (typeof pages)[number]
+const pages = ['Mode', 'Rules', 'Auto-review'] as const
+export type Page = (typeof pages)[number]
 
 /** What closed the panel; everything else is applied while it stays open */
-export type PanelResult = { mode: Mode } | 'rules' | undefined
+export type PanelResult = { mode: Mode } | 'session rules' | undefined
 
 export interface PanelOptions {
+  page: Page
   mode: Mode
   config: () => ReviewConfig
   save: (change: Partial<ReviewConfig>) => void
   registry: ModelRegistry
+  rules: Pick<RulesViewOptions, 'files' | 'check' | 'checksChains' | 'height' | 'onError'>
   theme: Theme
   requestRender: () => void
   done: (result: PanelResult) => void
@@ -35,7 +40,15 @@ interface Row {
 }
 
 const maxVisibleRows = 10
-const current = '✓'
+
+/** What the rules page says about an ask */
+const askOutcomes: Record<Mode, string> = {
+  'read-only': 'Asks you. In Read only, file edits are refused instead.',
+  ask: 'Asks you.',
+  edits: 'Asks you. In Accept edits, file edits in this project run instead.',
+  auto: 'The reviewer checks it, and asks you about what it blocks.',
+  full: 'Runs all the same, as the mode is Full access.',
+}
 
 const askTimeouts: readonly { label: string; value: number | undefined }[] = [
   { label: 'wait for me', value: undefined },
@@ -50,12 +63,13 @@ const subagentDeciders: readonly { label: string; value: ReviewConfig['subagentB
 ]
 
 export class PermissionPanel implements Component {
-  private page: Page = 'Mode'
-  private list: SettingsList
+  private page: Page
+  private list: SettingsList | RulesView
   private searching = false
 
   constructor(private readonly options: PanelOptions) {
-    this.list = this.buildList(modes[options.mode].label)
+    this.page = options.page
+    this.list = this.buildPage()
   }
 
   invalidate(): void {
@@ -64,11 +78,11 @@ export class PermissionPanel implements Component {
 
   handleInput(data: string): void {
     const step = matchesKey(data, Key.tab) ? 1 : matchesKey(data, Key.shift('tab')) ? -1 : 0
-    if (step === 0 || this.searching) {
+    if (step === 0 || this.searching || (this.list instanceof RulesView && this.list.titles.length > 1)) {
       this.list.handleInput(data)
     } else {
       this.page = pages[(pages.indexOf(this.page) + step + pages.length) % pages.length]!
-      this.list = this.buildList(this.page === 'Mode' ? modes[this.options.mode].label : undefined)
+      this.list = this.buildPage()
     }
     this.options.requestRender()
   }
@@ -76,15 +90,34 @@ export class PermissionPanel implements Component {
   render(width: number): string[] {
     const { theme } = this.options
     const border = theme.fg('accent', '─'.repeat(width))
-    const tabs = pages.map(page => (page === this.page ? theme.bold(page) : theme.fg('muted', page)))
+    const titles = this.list instanceof RulesView ? this.list.titles : []
+    const heading =
+      titles.length > 1
+        ? theme.bold(titles.join(' > '))
+        : pages.map(page => (page === this.page ? theme.bold(page) : theme.fg('muted', page))).join(theme.fg('muted', ' / '))
 
     return [
       border,
-      `  ${tabs.join(theme.fg('muted', ' / '))}`,
+      `  ${heading}`,
       border,
       ...this.list.render(width),
       border,
     ].map(line => (visibleWidth(line) > width ? truncateToWidth(line, width, '') : line))
+  }
+
+  private buildPage(): SettingsList | RulesView {
+    const { done, mode, rules, theme } = this.options
+    if (this.page !== 'Rules') {
+      return this.buildList(this.page === 'Mode' ? modes[mode].label : undefined)
+    }
+
+    return new RulesView({
+      ...rules,
+      theme,
+      asks: askOutcomes[mode],
+      showSessionRules: () => done('session rules'),
+      close: () => done(undefined),
+    })
   }
 
   private rows(): Row[] {
@@ -92,12 +125,22 @@ export class PermissionPanel implements Component {
     const config = readConfig()
     switch (this.page) {
       case 'Mode':
-        return modeNames.map(mode => ({
-          label: modes[mode].label,
-          description: modes[mode].description,
-          value: mode === this.options.mode ? current : '',
-          choices: [{ label: current, choose: () => done({ mode }) }],
-        }))
+        return [
+          ...modeNames.map(mode => ({
+            label: modes[mode].label,
+            description: modes[mode].description,
+            value: mode === this.options.mode ? current : '',
+            choices: [{ label: current, choose: () => done({ mode }) }],
+          })),
+          {
+            label: 'New sessions start in',
+            description: 'The mode a session has until you pick another one here.',
+            value: modes[config.mode].label,
+            choices: startModes.map(mode => ({ label: modes[mode].label, choose: () => save({ mode }) })),
+          },
+        ]
+      case 'Rules':
+        return []
       case 'Auto-review': {
         const model = resolveReviewModel(registry, config)
         const levels = model === undefined ? [config.reasoning] : getSupportedThinkingLevels(model)
@@ -144,21 +187,6 @@ export class PermissionPanel implements Component {
           },
         ]
       }
-      case 'More':
-        return [
-          {
-            label: 'New sessions start in',
-            description: 'The mode a session has until you pick another one here.',
-            value: modes[config.mode].label,
-            choices: startModes.map(mode => ({ label: modes[mode].label, choose: () => save({ mode }) })),
-          },
-          {
-            label: 'Rules',
-            description: 'Your allow, ask and deny rules, which hold in every mode.',
-            value: 'open',
-            choices: [{ label: 'open', choose: () => done('rules') }],
-          },
-        ]
     }
   }
 
@@ -192,7 +220,7 @@ export class PermissionPanel implements Component {
       items,
       maxVisibleRows,
       {
-        ...this.listTheme(),
+        ...listTheme(this.options.theme),
         // Pi's own hint names the keys as the user bound them, but not the one that turns the page
         hint: text =>
           this.options.theme.fg('dim', text.replace(' · ', ' · tab to switch pages · ').replace(/cancel$/, 'close')),
@@ -216,7 +244,7 @@ export class PermissionPanel implements Component {
         values: [current],
       })),
       maxVisibleRows,
-      this.listTheme(),
+      listTheme(this.options.theme),
       label => close(label),
       () => close(),
       { enableSearch: true },
@@ -224,18 +252,6 @@ export class PermissionPanel implements Component {
     list.selectItem(row.value)
 
     return list
-  }
-
-  private listTheme(): SettingsListTheme {
-    const { theme } = this.options
-
-    return {
-      label: (text, selected) => (selected ? theme.fg('accent', text) : text),
-      value: (text, selected) => theme.fg(selected ? 'accent' : 'muted', text),
-      description: text => theme.fg('muted', text),
-      cursor: theme.fg('accent', '→ '),
-      hint: text => theme.fg('dim', text),
-    }
   }
 }
 

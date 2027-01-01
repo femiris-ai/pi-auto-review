@@ -105,6 +105,8 @@ export default function autoReview(pi: ExtensionAPI): void {
   let session: Session | undefined
   /** Settles once every question so far is answered: a new one must not cover the one being read */
   let asking: Promise<unknown> = Promise.resolve()
+  /** The permission system prepares its command parser as the first prompt starts */
+  let prompted = false
   /** The ask whose notice is on screen */
   let shownRequestId: string | undefined
 
@@ -348,8 +350,12 @@ export default function autoReview(pi: ExtensionAPI): void {
       // No reviewer may approve a path ask, so full access needs the permission system's own switch too
       if (wasFull !== (mode === 'full')) {
         run(`permission-system:auto-approve ${mode === 'full' ? 'on' : 'off'}`)
+        // Its own status would only repeat the mode
+        session.ctx.ui.setStatus('pi-permission-system', undefined)
       }
     },
+    permissions: () => session && getPermissionsService(session.ctx.sessionManager.getSessionId()),
+    checksChains: () => prompted,
     run,
   })
 
@@ -389,6 +395,7 @@ export default function autoReview(pi: ExtensionAPI): void {
 
   // An untrusted project's AGENTS.md could otherwise vouch for the project's own actions
   pi.on('before_agent_start', (event, ctx) => {
+    prompted = true
     const trusted = ctx.isProjectTrusted()
     contextFiles = (event.systemPromptOptions.contextFiles ?? []).filter(
       file => trusted || dirname(resolve(file.path)) === agentDir,

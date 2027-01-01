@@ -1,12 +1,14 @@
 import type { ReviewConfig } from './config.ts'
 import type { Mode } from './mode.ts'
-import type { PanelResult } from './panel.ts'
+import type { Page, PanelResult } from './panel.ts'
+import type { PermissionsService } from '@gotgenes/pi-permission-system'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { configPath, saveConfig } from './config.ts'
 import { modeNames, modes } from './mode.ts'
 import { PermissionPanel } from './panel.ts'
+import { ruleFiles } from './rules.ts'
 
-const rulesCommand = 'permission-system:rules'
+const sessionRulesCommand = 'permission-system:rules'
 const words = [...modeNames, 'rules']
 
 export interface CommandTarget {
@@ -16,15 +18,20 @@ export interface CommandTarget {
   reload: () => void
   mode: () => Mode
   setMode: (mode: Mode) => void
+  /** The permission system's own answers, undefined while it is not loaded */
+  permissions: () => PermissionsService | undefined
+  /** Whether it can take a chain of commands apart yet */
+  checksChains: () => boolean
   /** Runs another extension's command; false when nobody registered it */
   run: (command: string) => boolean
 }
 
-async function openPanel(ctx: ExtensionContext, target: CommandTarget): Promise<PanelResult> {
+async function openPanel(ctx: ExtensionContext, target: CommandTarget, page: Page): Promise<PanelResult> {
   if (ctx.mode === 'tui') {
     return ctx.ui.custom<PanelResult>(
       (tui, theme, _keybindings, done) =>
         new PermissionPanel({
+          page,
           mode: target.mode(),
           config: () => target.config()!,
           save: change => {
@@ -36,11 +43,21 @@ async function openPanel(ctx: ExtensionContext, target: CommandTarget): Promise<
             }
           },
           registry: ctx.modelRegistry,
+          rules: {
+            files: ruleFiles(ctx.cwd, ctx.isProjectTrusted()),
+            check: command => target.permissions()?.checkPermission('bash', command),
+            checksChains: target.checksChains(),
+            height: tui.terminal.rows,
+            onError: message => ctx.ui.notify(message, 'error'),
+          },
           theme,
           requestRender: () => tui.requestRender(),
           done,
         }),
     )
+  }
+  if (page === 'Rules') {
+    return 'session rules'
   }
   // Other hosts draw their own dialogs and cannot show a component
   const labels = modeNames.map(mode => `${modes[mode].label}: ${modes[mode].description}`)
@@ -60,7 +77,7 @@ export function registerCommand(pi: ExtensionAPI, target: CommandTarget): void {
         : matches.map(word => ({
             value: word,
             label: word,
-            description: word === 'rules' ? 'Every rule in effect.' : modes[word as Mode].description,
+            description: word === 'rules' ? 'See and change what runs, asks or is blocked.' : modes[word as Mode].description,
           }))
     },
     handler: async (args, ctx) => {
@@ -71,15 +88,15 @@ export function registerCommand(pi: ExtensionAPI, target: CommandTarget): void {
 
         return
       }
-      if (word !== 'rules' && target.config() === undefined) {
+      if (target.config() === undefined) {
         ctx.ui.notify(`Permission modes are off: ${configPath()} cannot be read. Fix it, then /reload.`, 'error')
 
         return
       }
-      const result = word === 'rules' ? 'rules' : mode === undefined ? await openPanel(ctx, target) : { mode }
-      if (result === 'rules') {
-        if (!target.run(rulesCommand)) {
-          ctx.ui.notify(`/${rulesCommand} is missing. Is pi-permission-system installed and up to date?`, 'error')
+      const result = mode === undefined ? await openPanel(ctx, target, word === 'rules' ? 'Rules' : 'Mode') : { mode }
+      if (result === 'session rules') {
+        if (!target.run(sessionRulesCommand)) {
+          ctx.ui.notify(`/${sessionRulesCommand} is missing. Is pi-permission-system installed and up to date?`, 'error')
         }
       } else if (result !== undefined) {
         target.setMode(result.mode)

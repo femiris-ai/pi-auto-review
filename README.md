@@ -16,9 +16,9 @@ A mode decides only what your rules leave on `ask`: `allow` and `deny` rules hol
 
 `/permission` alone opens a panel with three pages, which Tab turns:
 
-- **Mode** picks the mode of this session.
+- **Mode** picks the mode of this session, and the one new sessions start in.
+- **Rules** shows what runs, asks or is blocked, and changes it (also `/permission rules`). See [Rules](#rules).
 - **Auto-review** changes the reviewer model, its reasoning, how long questions wait, who decides for subagents, and whether the status line counts the results.
-- **More** picks the mode new sessions start in, and opens the rules in effect (also `/permission rules`).
 
 Hosts without Pi's terminal UI get a plain list of the modes; the other settings are in the [config file](#configuration).
 
@@ -28,6 +28,16 @@ Hosts without Pi's terminal UI get a plain list of the modes; the other settings
 - Accept edits still asks about `.git`, `.pi` and Pi's agent directory, where an edit could run code or loosen permissions.
 - Full access turns on pi-permission-system's own auto-approve while it lasts. An agent's change to pi-permission-system's policy files still asks you.
 - Subagents' asks follow the mode of the session they are forwarded to.
+
+## Rules
+
+The Rules page lists each kind of action with what normally happens to it, such as `Run commands  asks · 2 exceptions`. Open one to change that, or to add, change and remove exceptions such as `git push *`. A change is saved at once and holds from the next action on.
+
+- **Try a command** says what the rules do with a command, and which one decides, without running it.
+- A new exception holds everywhere or only in this project, which Pi has to trust. It is placed so that narrower exceptions keep winning over wider ones. One that a later rule makes useless says `no effect`, and why.
+- Changes go to the file a rule is already in. New ones go to pi-permission-system's global config, or to the project's `config.local.json`, which is not meant to be committed. Comments and other settings in them stay.
+- **Allowed for now** opens pi-permission-system's own list, where what you allowed for the session can be taken back.
+- Rules in agent files are not shown, and a tool of another extension is listed once the config names it.
 
 ## Auto-review
 

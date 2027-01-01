@@ -1,0 +1,542 @@
+import type { Action, Rule, RuleFile, Scope } from './rules.ts'
+import type { Theme } from '@earendil-works/pi-coding-agent'
+import type { Component } from '@earendil-works/pi-tui'
+import type { PermissionCheckResult } from '@gotgenes/pi-permission-system'
+import { homedir } from 'node:os'
+import { Input, SettingsList, wrapTextWithAnsi } from '@earendil-works/pi-tui'
+import { current, listTheme } from './list.ts'
+import { anything, fileForNewRule, normally, overriddenBy, readRules, removeRule, setRule } from './rules.ts'
+
+export interface RulesViewOptions {
+  files: readonly RuleFile[]
+  /** What the permission system itself would do with a command */
+  check: (command: string) => PermissionCheckResult | undefined
+  /** False until the permission system can take a chain of commands apart */
+  checksChains: boolean
+  /** What becomes of an ask in the current mode */
+  asks: string
+  theme: Theme
+  /** The height of the terminal */
+  height: number
+  onError: (message: string) => void
+  /** Opens the permission system's own list, the only one that has the approvals of this session */
+  showSessionRules: () => void
+  close: () => void
+}
+
+interface Kind {
+  surface: string
+  label: string
+  about: string
+  /** Asks for the pattern of an exception; without it there are none */
+  prompt?: string
+  /** Does nothing at all until it has a rule, where other kinds follow "Everything else" */
+  guard?: true
+}
+
+const pathPrompt = 'Which files? src/* is everything below src, *.env any file ending in .env, and ~/ your home.'
+
+const kinds: readonly Kind[] = [
+  {
+    surface: 'bash',
+    label: 'Run commands',
+    about: 'Shell commands. Each command of a chain is checked, and the strictest answer counts.',
+    prompt: 'Which commands? git push * is every git push, with or without more behind it.',
+  },
+  { surface: 'read', label: 'Read files', about: 'Opening files with the read tool.', prompt: pathPrompt },
+  { surface: 'write', label: 'Write files', about: 'Creating files, or replacing them whole.', prompt: pathPrompt },
+  { surface: 'edit', label: 'Edit files', about: 'Changing parts of existing files.', prompt: pathPrompt },
+  { surface: 'grep', label: 'Search in files', about: 'Searching with the grep tool.', prompt: pathPrompt },
+  { surface: 'find', label: 'Find files', about: 'Searching for names with the find tool.', prompt: pathPrompt },
+  { surface: 'ls', label: 'List folders', about: 'Listing with the ls tool.', prompt: pathPrompt },
+  {
+    surface: 'external_directory',
+    label: 'Outside the project',
+    about: 'Files outside the project folder, by any tool or command. Checked on top of the rules above.',
+    prompt: pathPrompt,
+  },
+  {
+    surface: 'path',
+    label: 'Protected files',
+    about: 'Files to guard from every tool and command at once, such as *.env. Checked on top of the rules above.',
+    prompt: pathPrompt,
+    guard: true,
+  },
+  {
+    surface: 'mcp',
+    label: 'Use MCP tools',
+    about: 'Tools of MCP servers.',
+    prompt: 'Which tools? The name of a server is all its tools, mcp__github__search_code is a single one.',
+  },
+  {
+    surface: 'skill',
+    label: 'Load skills',
+    about: 'Skills, whether you or the agent load them.',
+    prompt: 'Which skills? Type a name. * stands for any text, as in test-*.',
+  },
+]
+
+/** Narrower versions of the kinds above, listed only once they have a rule */
+const directionalKinds: readonly Kind[] = [
+  { surface: 'external_directory_read', label: 'Outside: reading', about: 'Reading outside the project folder. Wins over "Outside the project".', prompt: pathPrompt },
+  { surface: 'external_directory_write', label: 'Outside: writing', about: 'Writing outside the project folder. Wins over "Outside the project".', prompt: pathPrompt },
+  { surface: 'path_read', label: 'Protected: reading', about: 'Files to guard from being read. Wins over "Protected files".', prompt: pathPrompt, guard: true },
+  { surface: 'path_write', label: 'Protected: writing', about: 'Files to guard from being written. Wins over "Protected files".', prompt: pathPrompt, guard: true },
+]
+
+const everythingElse: Kind = {
+  surface: anything,
+  label: 'Everything else',
+  about: 'All other tools, and whatever above has no rule of its own.',
+}
+
+const words: Record<Action, { word: string; choice: string; color: 'success' | 'warning' | 'error' }> = {
+  allow: { word: 'runs', choice: 'Run it', color: 'success' },
+  ask: { word: 'asks', choice: 'Ask', color: 'warning' },
+  deny: { word: 'blocked', choice: 'Block it', color: 'error' },
+}
+const actions = Object.keys(words) as Action[]
+const places: Record<Scope, string> = { global: 'everywhere', project: 'this project' }
+
+const shortPath = (path: string): string => (path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path)
+const idOf = (file: RuleFile, pattern: string): string => JSON.stringify([file.path, pattern])
+
+/** Colours the word for an action, and leaves what follows it grey */
+function paint(theme: Theme, text: string): string {
+  const known = Object.values(words).find(({ word }) => text === word || text.startsWith(`${word} `))
+
+  return known === undefined
+    ? theme.fg('muted', text)
+    : theme.fg(known.color, known.word) + theme.fg('muted', text.slice(known.word.length))
+}
+
+interface Row {
+  id: string
+  label: string
+  value?: string
+  description: string
+  choose: () => void
+}
+
+interface Screen {
+  title: string
+  build: (screen: Screen) => Component
+  component?: Component
+  /** The row the cursor starts on, and returns to */
+  selected?: string | undefined
+}
+
+/** The rules as lists that open from one another, each change written at once */
+export class RulesView implements Component {
+  private readonly screens: Screen[] = []
+
+  constructor(private readonly options: RulesViewOptions) {
+    this.open('Rules', screen => this.kindList(screen))
+  }
+
+  /** The way to the list on screen; a single title means the first one */
+  get titles(): string[] {
+    return this.screens.map(({ title }) => title)
+  }
+
+  invalidate(): void {
+    this.component.invalidate()
+  }
+
+  handleInput(data: string): void {
+    this.component.handleInput?.(data)
+  }
+
+  render(width: number): string[] {
+    return [...this.component.render(width)]
+  }
+
+  private get component(): Component {
+    return this.screens.at(-1)!.component!
+  }
+
+  private open(title: string, build: Screen['build'], selected?: string): void {
+    const screen: Screen = { title, build, selected }
+    screen.component = build(screen)
+    this.screens.push(screen)
+  }
+
+  /** Closes the last `steps` lists, and brings the one below up to date */
+  private back(steps = 1): void {
+    if (this.screens.length <= steps) {
+      this.options.close()
+
+      return
+    }
+    this.screens.splice(-steps)
+    const screen = this.screens.at(-1)!
+    screen.component = screen.build(screen)
+  }
+
+  /** False when a file could not be read or written, which the user is told */
+  private attempt(change: () => void): boolean {
+    try {
+      change()
+
+      return true
+    } catch (error) {
+      this.options.onError(error instanceof Error ? error.message : String(error))
+
+      return false
+    }
+  }
+
+  private rules(): Rule[] {
+    let rules: Rule[] = []
+    this.attempt(() => {
+      rules = readRules(this.options.files)
+    })
+
+    return rules
+  }
+
+  private explain(action: Action): string {
+    return {
+      allow: 'Runs without asking anyone.',
+      ask: this.options.asks,
+      deny: 'Never runs, in any mode, and the agent is told so.',
+    }[action]
+  }
+
+  private list(screen: Screen, rows: readonly Row[]): SettingsList {
+    const { height, theme } = this.options
+    const first = this.screens.length === 0 || this.screens[0] === screen
+    const list = new SettingsList(
+      rows.map(({ id, label, value = '', description }) => ({ id, label, description, currentValue: value, values: [value] })),
+      Math.max(3, Math.min(16, height - 12)),
+      {
+        ...listTheme(theme),
+        value: text => paint(theme, text),
+        hint: text =>
+          theme.fg(
+            'dim',
+            first
+              ? text.replace('to change · ', 'to open · tab to switch pages · ').replace(/cancel$/, 'close')
+              : text.replace('to change', 'to choose').replace(/cancel$/, 'go back'),
+          ),
+      },
+      id => {
+        screen.selected = id
+        rows.find(row => row.id === id)!.choose()
+      },
+      () => this.back(),
+    )
+    if (screen.selected !== undefined) {
+      list.selectItem(screen.selected)
+    }
+
+    return list
+  }
+
+  private kindList(screen: Screen): Component {
+    const rules = this.rules()
+    const used = new Set(rules.map(({ surface }) => surface))
+    const known = new Set([...kinds, ...directionalKinds, everythingElse].map(({ surface }) => surface))
+    const tools = [...used]
+      .filter(surface => !known.has(surface))
+      .map((surface): Kind => ({ surface, label: surface, about: 'The tool of this name.' }))
+
+    return this.list(screen, [
+      ...[...kinds, ...directionalKinds.filter(({ surface }) => used.has(surface)), ...tools, everythingElse].map((kind): Row => {
+        const count = this.exceptions(rules, kind).length
+
+        return {
+          id: kind.surface,
+          label: kind.label,
+          value: this.normalWord(rules, kind) + (count === 0 ? '' : ` · ${count} exception${count === 1 ? '' : 's'}`),
+          description: kind.about,
+          choose: () =>
+            kind.prompt === undefined
+              ? this.openNormally(kind.label, kind)
+              : this.open(kind.label, opened => this.ruleList(opened, kind)),
+        }
+      }),
+      {
+        id: 'try',
+        label: 'Try a command…',
+        description: 'Type a command to see what the rules do with it. It does not run.',
+        choose: () => this.open('Try a command', () => new CommandTest(this.options, () => this.back())),
+      },
+      {
+        id: 'session',
+        label: 'Allowed for now…',
+        description: 'What you allowed for this session only, in the list of pi-permission-system.',
+        choose: () => this.options.showSessionRules(),
+      },
+    ])
+  }
+
+  private exceptions(rules: readonly Rule[], { surface }: Kind): Rule[] {
+    return rules.filter(rule => rule.surface === surface && rule.pattern !== anything)
+  }
+
+  private normalWord(rules: readonly Rule[], kind: Kind): string {
+    const { action, rule } = normally(rules, kind.surface)
+
+    return kind.guard && rule === undefined ? 'no rule' : words[action].word
+  }
+
+  private ruleList(screen: Screen, kind: Kind): Component {
+    const rules = this.rules()
+    const { action, rule } = normally(rules, kind.surface)
+    const exceptions = this.exceptions(rules, kind)
+    const showPlace = exceptions.some(({ file }) => file.scope === 'project')
+
+    return this.list(screen, [
+      {
+        id: anything,
+        label: 'Normally',
+        value: this.normalWord(rules, kind),
+        description:
+          rule !== undefined
+            ? `${this.explain(action)} Set in ${shortPath(rule.file.path)}.`
+            : kind.guard
+              ? 'Only the exceptions are guarded.'
+              : 'Has no rule of its own, so it follows "Everything else".',
+        choose: () => this.openNormally('Normally', kind),
+      },
+      ...exceptions.map((exception): Row => {
+        const { file, pattern } = exception
+        const winner = overriddenBy(rules, exception)
+        const effect = winner === undefined ? words[exception.action].word : 'no effect'
+
+        return {
+          id: idOf(file, pattern),
+          label: pattern,
+          value: showPlace ? `${effect} · ${places[file.scope]}` : effect,
+          description:
+            winner === undefined
+              ? `${this.explain(exception.action)} Set in ${shortPath(file.path)}.`
+              : `${winner.pattern === anything ? '"Normally"' : `"${winner.pattern}"`}, set in ${shortPath(winner.file.path)}, comes later and covers it.`,
+          choose: () =>
+            this.openActions(pattern, exception.action, next => setRule(file, kind.surface, pattern, next), {
+              label: 'Remove this exception',
+              description: 'It goes by what is normal then, or by a wider exception.',
+              choose: () => removeRule(exception),
+            }),
+        }
+      }),
+      {
+        id: 'add',
+        label: 'Add an exception…',
+        description: 'Something to handle differently from what is normal.',
+        choose: () => this.open('New exception', () => this.patternInput(screen, kind)),
+      },
+    ])
+  }
+
+  private openNormally(title: string, kind: Kind): void {
+    const rules = this.rules()
+    const { rule } = normally(rules, kind.surface)
+    this.openActions(
+      title,
+      rule?.action,
+      action =>
+        setRule(rule?.file ?? fileForNewRule(this.options.files, rules, 'global', kind.surface, anything), kind.surface, anything, action),
+      rule === undefined || kind.surface === anything
+        ? undefined
+        : {
+            label: kind.guard ? 'No rule' : 'Like everything else',
+            description: 'Removes the rule.',
+            choose: () => removeRule(rule),
+          },
+    )
+  }
+
+  /** Lists the three actions, and goes back `steps` lists once one is written */
+  private openActions(
+    title: string,
+    chosen: Action | undefined,
+    choose: (action: Action) => void,
+    removal?: Pick<Row, 'label' | 'description' | 'choose'>,
+    steps = 1,
+  ): void {
+    const apply = (change: () => void): void => {
+      if (this.attempt(change)) {
+        this.back(steps)
+      }
+    }
+    this.open(
+      title,
+      screen =>
+        this.list(screen, [
+          ...actions.map(action => ({
+            id: action,
+            label: words[action].choice,
+            value: action === chosen ? current : '',
+            description: this.explain(action),
+            choose: () => apply(() => choose(action)),
+          })),
+          ...(removal === undefined ? [] : [{ ...removal, id: 'remove', choose: () => apply(removal.choose) }]),
+        ]),
+      chosen,
+    )
+  }
+
+  /** Asks for the pattern, then where it holds when there is a choice, then what to do */
+  private patternInput(list: Screen, kind: Kind): Component {
+    const openActions = (title: string, pattern: string, scope: Scope, steps: number): void =>
+      this.openActions(
+        title,
+        undefined,
+        action => {
+          const { files } = this.options
+          const file = fileForNewRule(files, readRules(files), scope, kind.surface, pattern)
+          setRule(file, kind.surface, pattern, action)
+          list.selected = idOf(file, pattern)
+        },
+        undefined,
+        steps,
+      )
+
+    return new PatternInput(this.options.theme, kind, () => this.back(), pattern => {
+      if (!this.options.files.some(({ scope }) => scope === 'project')) {
+        openActions(pattern, pattern, 'global', 2)
+
+        return
+      }
+      this.open(pattern, screen =>
+        this.list(screen, [
+          {
+            id: 'global',
+            label: 'Everywhere',
+            description: 'Holds in every project.',
+            choose: () => openActions(places.global, pattern, 'global', 3),
+          },
+          {
+            id: 'project',
+            label: 'Only in this project',
+            description: 'Kept in .pi/extensions/pi-permission-system/config.local.json, which is yours and not for committing.',
+            choose: () => openActions(places.project, pattern, 'project', 3),
+          },
+        ]),
+      )
+    })
+  }
+}
+
+/** A line to type in, with text above and below it */
+abstract class TypedScreen implements Component {
+  protected readonly input = new Input()
+
+  constructor(
+    protected readonly theme: Theme,
+    back: () => void,
+  ) {
+    this.input.focused = true
+    this.input.onEscape = back
+  }
+
+  invalidate(): void {
+    this.input.invalidate()
+  }
+
+  handleInput(data: string): void {
+    this.input.handleInput(data)
+  }
+
+  render(width: number): string[] {
+    const wrap = (text: string): string[] => wrapTextWithAnsi(text, Math.max(1, width - 4)).map(line => `  ${line}`)
+
+    return [
+      ...wrap(this.theme.fg('muted', this.above())),
+      '',
+      ...this.input.render(width),
+      '',
+      ...this.below().flatMap(wrap),
+      ...wrap(this.theme.fg('dim', this.keys)),
+    ]
+  }
+
+  protected abstract readonly keys: string
+  protected abstract above(): string
+  protected abstract below(): string[]
+}
+
+class PatternInput extends TypedScreen {
+  protected readonly keys = 'enter to go on · escape to go back'
+  private problem: string | undefined
+
+  constructor(
+    theme: Theme,
+    private readonly kind: Kind,
+    back: () => void,
+    done: (pattern: string) => void,
+  ) {
+    super(theme, back)
+    this.input.onSubmit = text => {
+      const pattern = text.trim()
+      this.problem = this.problemWith(pattern)
+      if (pattern !== '' && this.problem === undefined) {
+        done(pattern)
+      }
+    }
+  }
+
+  protected above(): string {
+    return this.kind.prompt!
+  }
+
+  protected below(): string[] {
+    return this.problem === undefined ? [] : [this.theme.fg('error', this.problem), '']
+  }
+
+  private problemWith(pattern: string): string | undefined {
+    if (pattern === anything) {
+      return 'That is everything, which "Normally" decides.'
+    }
+
+    return this.kind.surface === 'bash' && /&&|[;|]/.test(pattern)
+      ? 'Each command of a chain is checked on its own, so this would never match. Add one for each command.'
+      : undefined
+  }
+}
+
+class CommandTest extends TypedScreen {
+  protected readonly keys = 'escape to go back'
+
+  constructor(
+    private readonly options: RulesViewOptions,
+    back: () => void,
+  ) {
+    super(options.theme, back)
+  }
+
+  protected above(): string {
+    return 'Only the command rules are tried. Files a command touches are checked as well when it really runs.'
+  }
+
+  protected below(): string[] {
+    const command = this.input.getValue().trim()
+    const result = command === '' ? undefined : this.options.check(command)
+    if (result === undefined) {
+      return []
+    }
+    const unsure = !this.options.checksChains && /&&|[;|]/.test(command)
+
+    return [
+      paint(this.theme, `${words[result.state].word} — ${this.reason(command, result)}`),
+      ...(unsure ? [this.theme.fg('warning', 'Until your first message, a chain is only checked as a whole.')] : []),
+      '',
+    ]
+  }
+
+  private reason(command: string, { command: part, matchedPattern, origin }: PermissionCheckResult): string {
+    const subject = part === undefined || part === command ? '' : `because of "${part}", `
+    if (matchedPattern?.startsWith('<')) {
+      return `${subject}since it runs another command inside, or could not be read`
+    }
+    if (origin.layer === 'session') {
+      return `${subject}as you allowed "${matchedPattern}" for this session`
+    }
+
+    return matchedPattern === undefined || matchedPattern === anything
+      ? `${subject}as no exception matches`
+      : `${subject}by the exception "${matchedPattern}"`
+  }
+}
